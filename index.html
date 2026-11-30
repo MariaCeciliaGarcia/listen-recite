@@ -169,14 +169,16 @@
       <hr class="jg-divider">
       <section id="trSection" class="jg-stack tr-section" aria-labelledby="trHead">
         <h3 id="trHead" class="tr-head">自动译文</h3>
-        <p class="jg-muted tip">没有写译文的句子，自动在下面配上一行意思。优先用 Google 云端翻译（同一个密钥），不可用时改用苹果系统自带的翻译。你自己在材料里写的译文不会被覆盖。</p>
+        <p class="jg-muted tip">没有写译文的句子，自动在下面配上一行意思。按顺序用：B 站 Index 翻译（免费、不用密钥）→ Google 云端翻译（同一个密钥）→ 苹果系统翻译（本机离线），前一个用不了就换下一个。你自己在材料里写的译文不会被覆盖。</p>
         <div class="tr-row"><span class="jg-label">英语材料译成</span><div id="trEn" class="jg-segment" role="group" aria-label="英语材料译成"></div></div>
         <div class="tr-row"><span class="jg-label">日语材料译成</span><div id="trJa" class="jg-segment" role="group" aria-label="日语材料译成"></div></div>
         <div class="tr-row"><span class="jg-label">添加材料时自动翻译</span><div id="trAuto" class="jg-segment" role="group" aria-label="添加材料时自动翻译"></div></div>
+        <div class="tr-row"><span class="jg-label">使用 B 站 Index 翻译（句子会发给 B 站）</span><div id="trIndex" class="jg-segment" role="group" aria-label="使用 B 站 Index 翻译"></div></div>
         <div id="trStatus" class="tr-status jg-muted tip">&nbsp;</div>
         <div class="jg-row end">
           <button id="trCheckBtn" class="jg-button secondary" type="button">检查翻译</button>
           <button id="trFillBtn" class="jg-button secondary" type="button">给已有材料补全译文</button>
+          <button id="trRedoBtn" class="jg-button secondary" type="button">重新翻译机器译文</button>
         </div>
       </section>
       <div class="jg-row end"><button id="gClose" class="jg-button" type="button">关闭</button></div>

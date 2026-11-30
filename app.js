@@ -1249,19 +1249,20 @@ async function openSettings() {
 
 // ---------- 自动译文设置 ----------
 const TR_OPTS = { en: [['zh', '中文'], ['ja', '日文']], ja: [['zh', '中文'], ['en', '英文']] };
-let trState = { target: { en: 'zh', ja: 'zh' }, auto: true };
+let trState = { target: { en: 'zh', ja: 'zh' }, auto: true, index: true };
 function renderTr() {
   const seg = (el, opts, curV, key) => { $(el).innerHTML = opts.map(([v, l]) => `<button class="jg-button" type="button" data-tr="${key}" data-v="${v}" aria-pressed="${String(curV) === String(v)}">${l}</button>`).join(''); };
   seg('#trEn', TR_OPTS.en, trState.target.en, 'en');
   seg('#trJa', TR_OPTS.ja, trState.target.ja, 'ja');
   seg('#trAuto', [['true', '开'], ['false', '关']], trState.auto, 'auto');
+  seg('#trIndex', [['true', '开'], ['false', '关']], trState.index, 'index');
 }
 $('#trSection').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-tr]');
   if (!b) return;
   const k = b.dataset.tr, v = b.dataset.v;
-  const changedTarget = k !== 'auto' && trState.target[k] !== v;
-  trState = await backend.trSet(k === 'auto' ? { auto: v === 'true' } : { target: { [k]: v } });
+  const changedTarget = k !== 'auto' && k !== 'index' && trState.target[k] !== v;
+  trState = await backend.trSet(k === 'auto' || k === 'index' ? { [k]: v === 'true' } : { target: { [k]: v } });
   renderTr();
   if (changedTarget) $('#trStatus').textContent = '新添加的材料会按新的语言翻译；已有材料点“给已有材料补全译文”就会改过来（你自己写的译文不动）。';
 });
@@ -1272,9 +1273,14 @@ $('#trCheckBtn').onclick = async () => {
   const r = await backend.trCheck();
   b.disabled = false;
   const line = (ok, name, msg) => `<div class="${ok ? 'ok' : 'err'}">${icon(ok ? 'check' : 'refresh')}<span>${name}：${esc(msg)}</span></div>`;
-  $('#trStatus').innerHTML = line(r.google.ok, 'Google 翻译', r.google.msg)
+  $('#trStatus').innerHTML = (r.index ? line(r.index.ok, 'B 站 Index 翻译', r.index.msg) : '')
+    + line(r.google.ok, 'Google 翻译', r.google.msg)
     + line(r.appleEn.ok, `苹果翻译（英语→${trState.target.en === 'ja' ? '日文' : '中文'}）`, r.appleEn.msg)
     + line(r.appleJa.ok, `苹果翻译（日语→${trState.target.ja === 'en' ? '英文' : '中文'}）`, r.appleJa.msg);
+};
+$('#trRedoBtn').onclick = async () => {
+  const n = await backend.trFillAll(true);
+  $('#trStatus').textContent = n ? `已开始重新翻译 ${n} 条材料里的机器译文（你自己写的不动）。` : '没有需要重新翻译的机器译文。';
 };
 $('#trFillBtn').onclick = async () => {
   const n = await backend.trFillAll();
