@@ -1613,9 +1613,9 @@ async function renderDictSettings(refresh) {
     const list = dictInfo.list.filter((d) => d.lang === lang).sort((a, b) => {
       const ia = sel.indexOf(a.path), ib = sel.indexOf(b.path);
       return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.aux - b.aux;
-    });
+    }).filter((d) => !d.aux || sel.includes(d.path)); // 词根、辨析、类语这类辅助词典不列出来
     $(lang === 'en' ? '#dictEn' : '#dictJa').innerHTML = list.length
-      ? list.map((d) => `<label class="dict-opt"><input type="checkbox" data-dl="${lang}" value="${esc(d.path)}"${sel.includes(d.path) ? ' checked' : ''}><span>${esc(d.name)}${d.aux ? '<small>辅助</small>' : ''}</span></label>`).join('')
+      ? list.map((d) => `<label class="dict-opt"><input type="radio" name="dict-${lang}" data-dl="${lang}" value="${esc(d.path)}"${sel.includes(d.path) ? ' checked' : ''}><span>${esc(d.name)}</span></label>`).join('')
       : `<p class="jg-muted tip">没有找到${LANG_UI[lang]}词典${lang === 'en' ? '（简明释义照常可用）' : ''}。</p>`;
   }
 }
