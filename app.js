@@ -29,6 +29,10 @@ const ICON = {
   sliders: '<path d="M4 7h9M18.5 7H20M4 17h3.5M12.5 17H20"/><circle cx="15.8" cy="7" r="2.3"/><circle cx="10" cy="17" r="2.3"/>',
   ear: '<path d="M7 9.5a5 5 0 0 1 10 0c0 3-2.5 3.8-3.3 6.2-.6 1.8-1.8 3.3-3.7 3.3a3 3 0 0 1-3-3"/><path d="M10 9.8a2 2 0 0 1 4 0c0 1.2-1 1.6-1.5 2.4"/>',
   user: '<circle cx="12" cy="8" r="3.8"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
+  book: '<path d="M4.5 5.5A2 2 0 0 1 6.5 3.5H19v15H6.5a2 2 0 0 0-2 2z"/><path d="M4.5 20.5v-15"/><path d="M8.5 8h6.5M8.5 11.5h4.5"/>',
+  speaker: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>',
+  close: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  detail: '<path d="M5 5.5h14M5 10h14M5 14.5h9M5 19h6"/>',
 };
 const FILLED = new Set(['play', 'pause', 'prev', 'next', 'stop']);
 const icon = (name) => `<svg class="jg-icon${FILLED.has(name) ? ' fill' : ''}" viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`;
@@ -171,6 +175,7 @@ $('#langSeg').addEventListener('click', (e) => { const b = e.target.closest('[da
 function renderHome() {
   const main = $('#homeMain');
   renderLangBar();
+  renderVocabBtn();
   renderHomeList(main, items.filter((it) => itemLang(it) === curLang));
 }
 
@@ -330,10 +335,21 @@ function maskedSet(s, i) {
   const ranked = cand.map(([k, w]) => [k, rand01(maskSeed, i, k) + (w.length >= 4 ? 0.35 : 0)]).sort((a, b) => b[1] - a[1]);
   return new Set(ranked.slice(0, want).map(([k]) => k));
 }
+// 日语句子按词切开（浏览器自带的分词），每个词包一层 <span class="jw" data-o="在句子里的位置">，双击可以查词
+const jaSeg = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter('ja', { granularity: 'word' }) : null;
+function jaText(s) {
+  if (!jaSeg || !IS_APP) return esc(s.text);
+  let out = '';
+  for (const g of jaSeg.segment(s.text)) {
+    out += g.isWordLike ? `<span class="jw${vocabHas('ja', g.segment) ? ' vw' : ''}" data-o="${g.index}">${esc(g.segment)}</span>` : esc(g.segment);
+  }
+  return out;
+}
 function lineText(s, i) {
-  if (!wordMode()) return esc(s.text);
+  if (!cur) return esc(s.text);
+  if (itemLang(cur) === 'ja') return jaText(s);
   const m = maskedSet(s, i);
-  return tokensOf(s).map((w, k) => `<span class="w${m.has(k) ? ' m' : ''}" data-k="${k}">${esc(w)}</span>`).join(' ');
+  return tokensOf(s).map((w, k) => `<span class="w${m.has(k) ? ' m' : ''}${vocabHas('en', w) ? ' vw' : ''}" data-k="${k}">${esc(w)}</span>`).join(' ');
 }
 function buildLyrics() {
   lyrics.lang = itemLang(cur);
@@ -458,7 +474,7 @@ async function openItem(it) {
 function closePlayer() {
   $('#player').hidden = true;
   $('#home').hidden = false;
-  closeSpeed(); closePractice();
+  closeSpeed(); closePractice(); closeDict(false);
   if (practice && practice.phase === 'rec') clearPractice();
   renderHome();
   updateMini();
@@ -511,6 +527,7 @@ const seekSentence = (i, play) => seekTo(seekPos(i), play);
 
 function prevSentence() {
   if (!cur) return;
+  clearTimeout(clickTimer);
   const i = settings.loop === 'one' ? lock : idx;
   if (audio.currentTime - regionStart(i) > 1.2) return seekSentence(i, true);
   const j = hardOnly() ? prevAllowed(i) : i - 1;
@@ -518,6 +535,7 @@ function prevSentence() {
 }
 function nextSentence() {
   if (!cur) return;
+  clearTimeout(clickTimer);
   const base = settings.loop === 'one' ? lock : idx;
   let i = hardOnly() ? nextAllowed(base) : base + 1;
   if (i < 0 || i >= cur.sentences.length) {
@@ -530,6 +548,7 @@ function nextSentence() {
 const isPlaying = () => !audio.paused || !!hold;
 function togglePlay() {
   if (!cur) return;
+  clearTimeout(clickTimer); // 刚点过句子、跳转还没执行时按了别的按钮：以按钮为准
   if (cancelHold()) return;
   if (practice && practice.phase === 'rec') return;
   if (audio.paused) audio.play().catch(() => {}); else audio.pause();
@@ -836,6 +855,7 @@ function toWav16k(chunks, rate) {
 }
 async function startPractice() {
   if (!IS_APP || !cur || !wordMode()) return;
+  clearTimeout(clickTimer);
   if (practice && practice.phase === 'rec') return stopRecording();
   if (practice && (practice.phase === 'wait' || practice.phase === 'check')) return;
   cancelHold(); playOnce = null; audio.pause(); closePractice(); closeSpeed();
@@ -1231,6 +1251,383 @@ $('#addForm').addEventListener('submit', async (e) => {
 });
 dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
 
+// ---------- 查词（双击歌词里的词） ----------
+// 查的时候暂停，关掉卡片后接着播。英语：简明释义（ECDICT）+ 详细释义（本机 MDX 词典）+ 真人发音；日语：活用还原后查本机日中词典。
+let vocabItems = [];
+let dictState = null; // { span, i, wasPlaying, data, detailOpen, tab, alt }
+const normEn = (w) => String(w).replace(/[’‘`]/g, "'").replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, '').replace(/'s$/i, '').toLowerCase();
+function vocabHas(lang, w) {
+  if (!vocabItems.length) return false;
+  const k = lang === 'en' ? normEn(w) : String(w);
+  if (!k) return false;
+  return vocabItems.some((v) => v.lang === lang && (lang === 'en' ? (v.word.toLowerCase() === k || (v.surface || '').toLowerCase() === k) : (v.word === k || v.surface === k)));
+}
+const findVocab = (lang, word, reading) => vocabItems.find((v) => v.lang === lang && v.word === word && (v.reading || '') === (reading || ''));
+
+function speak(text, lang, url) {
+  if (url) { const a = new Audio(url); a.play().catch(() => speak(text, lang)); return; }
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang === 'ja' ? 'ja-JP' : 'en-US';
+    const v = speechSynthesis.getVoices().find((x) => x.lang && x.lang.replace('_', '-').startsWith(u.lang));
+    if (v) u.voice = v;
+    u.rate = 0.9;
+    speechSynthesis.speak(u);
+  } catch { /* 系统没有语音 */ }
+}
+
+async function openDict(span, i) {
+  const s = cur.sentences[i];
+  const ja = itemLang(cur) === 'ja';
+  // 刚关掉上一张卡片、还没来得及接着播时，沿用那时的播放状态
+  const wasPlaying = dictState ? dictState.wasPlaying : dictResumeTimer ? dictResumeWas : isPlaying();
+  clearTimeout(dictResumeTimer); dictResumeTimer = null;
+  closeDict(false);
+  cancelHold(); playOnce = null;
+  if (!audio.paused) audio.pause();
+  const st = { span, i, wasPlaying, data: null, detailOpen: false, tab: 0, alt: -1 };
+  dictState = st;
+  span.classList.add('dsel');
+  renderDict();
+  const r = await backend.dictLookup(ja ? { lang: 'ja', text: s.text, offset: Number(span.dataset.o) || 0 } : { lang: 'en', word: span.textContent });
+  if (dictState !== st) return;
+  st.data = r;
+  if (ja && r && !r.error) markJaRange(st, r.surface);
+  renderDict();
+}
+// 日语查到的词可能跨好几个分词（専攻しており → 専攻），把整段都标出来
+function markJaRange(st, surface) {
+  const line = st.span.closest('.line');
+  const o = Number(st.span.dataset.o) || 0, end = o + String(surface || '').length;
+  line.querySelectorAll('.jw').forEach((x) => { const xo = Number(x.dataset.o); x.classList.toggle('dsel', xo >= o && xo < end); });
+}
+let dictResumeTimer = null;
+let dictResumeWas = false;
+function closeDict(resume) {
+  const st = dictState;
+  if (!st) return;
+  dictState = null;
+  $('#dictCard').hidden = true;
+  $('#dictCard').innerHTML = '';
+  lyrics.querySelectorAll('.dsel').forEach((x) => x.classList.remove('dsel'));
+  // 点卡片外面关掉时，稍等一下再接着播：如果是双击了另一个词，就不用先播再停
+  if (resume && st.wasPlaying) { dictResumeWas = true; dictResumeTimer = setTimeout(() => { dictResumeTimer = null; if (!dictState && cur) audio.play().catch(() => {}); }, 300); }
+}
+
+function dictView() {
+  const st = dictState, r = st.data;
+  if (!r) return { head: '<span class="dc-loading">正在查…</span>', body: '' };
+  if (r.error) return { head: `<span class="dc-err">${esc(r.error)}</span>`, body: '' };
+  const s = cur.sentences[st.i];
+  if (r.lang === 'ja') {
+    const h = st.alt >= 0 ? r.alternatives[st.alt] : r;
+    const others = [r, ...r.alternatives].filter((x) => x !== h);
+    const saved = findVocab('ja', h.lemma, h.reading);
+    return {
+      h, saved, word: h.lemma,
+      head: `<b class="dc-word" lang="ja">${esc(h.lemma)}</b>${h.reading && h.reading !== h.lemma ? `<span class="dc-ph" lang="ja">${esc(h.reading)}</span>` : ''}`
+        + (h.surface !== h.lemma ? `<span class="dc-from" lang="ja">${esc(h.surface)} → ${esc(h.lemma)}${h.via ? `（${esc(h.via.split(' ← ').pop())}）` : ''}</span>` : ''),
+      body: `<div class="dc-means" lang="zh-CN">${esc(h.gloss || '（这本词典没有中文释义，看详细释义）').replace(/\n/g, '<br>')}</div>`
+        + (others.length ? `<p class="dc-alt">也可能是：${others.map((o) => `<button class="dc-chip" type="button" data-alt="${o === r ? -1 : r.alternatives.indexOf(o)}" lang="ja">${esc(o.lemma)}${o.reading && o.reading !== o.lemma ? `（${esc(o.reading)}）` : ''}</button>`).join('')}</p>` : '')
+        + (s.translation ? `<p class="dc-ctx">本句：${esc(s.translation)}</p>` : ''),
+      details: h.details,
+    };
+  }
+  const m = r.main;
+  const saved = findVocab('en', r.lemma, '');
+  return {
+    h: r, saved, word: r.lemma,
+    head: `<b class="dc-word">${esc(r.lemma)}</b>${m && m.phonetic ? `<span class="dc-ph">/${esc(m.phonetic)}/</span>` : ''}`
+      + (r.query.toLowerCase() !== r.lemma.toLowerCase() ? `<span class="dc-from">${esc(r.query)} → ${esc(r.lemma)}</span>` : ''),
+    body: (m && m.tags.length ? `<div class="dc-tags">${m.tags.map((t) => `<span class="jg-badge">${esc(t)}</span>`).join('')}</div>` : '')
+      + (m ? `<ul class="dc-means">${m.meanings.slice(0, 6).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="dc-ctx">简明词典里没有这个词，看下面的详细释义。</p>')
+      + (r.self ? `<p class="dc-self"><b>${esc(r.query)}</b>：${esc(r.self.meanings.slice(0, 2).join('；'))}</p>` : '')
+      + (s.translation ? `<p class="dc-ctx">本句：${esc(s.translation)}</p>` : ''),
+    details: r.details,
+  };
+}
+
+function renderDict() {
+  const st = dictState, card = $('#dictCard');
+  if (!st) return;
+  const v = dictView();
+  const details = v.details || [];
+  const ready = st.data && !st.data.error;
+  const tab = Math.min(st.tab, Math.max(0, details.length - 1));
+  card.innerHTML = `
+    <div class="dc-top">${v.head}
+      ${ready ? `<button class="jg-button secondary round dc-icon" type="button" data-dc="speak" aria-label="发音" title="发音">${icon('speaker')}</button>` : ''}
+      <button class="jg-button secondary round dc-icon dc-close" type="button" data-dc="close" aria-label="关闭" title="关闭（Esc）">${icon('close')}</button></div>
+    ${v.body ? `<div class="dc-body">${v.body}</div>` : ''}
+    ${ready ? `<div class="dc-actions">
+      <button class="jg-button ${v.saved ? 'secondary' : ''} pill" type="button" data-dc="vocab">${icon(v.saved ? 'check' : 'plus')}${v.saved ? '已在生词本' : '加入生词本'}</button>
+      ${details.length ? `<button class="jg-button secondary pill" type="button" data-dc="detail" aria-expanded="${st.detailOpen}">${icon('detail')}${st.detailOpen ? '收起详细释义' : '详细释义'}</button>` : ''}
+    </div>` : ''}
+    ${ready && st.detailOpen && details.length ? `<div class="dc-detail">
+      ${details.length > 1 ? `<div class="jg-segment dc-tabs" role="tablist">${details.map((d, k) => `<button class="jg-button" type="button" role="tab" data-tab="${k}" aria-pressed="${k === tab}">${esc(d.name.replace(/\s*V\s*[\d-]+$/, '').replace(/[（(]第\d+版[)）]/, ''))}</button>`).join('')}</div>` : ''}
+      <iframe class="dc-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" src="lrdict://d/${details[tab].id}/entry?key=${encodeURIComponent(details[tab].key)}" title="详细释义"></iframe>
+    </div>` : ''}`;
+  card.classList.toggle('wide', !!(ready && st.detailOpen));
+  card.hidden = false;
+  placeDict();
+}
+
+// 卡片放在词的下方（下面放不下就放上方），左右不出界
+function placeDict() {
+  const st = dictState, card = $('#dictCard');
+  if (!st || !st.span.isConnected) return;
+  const host = $('#player').getBoundingClientRect();
+  const r = st.span.getBoundingClientRect();
+  const w = card.offsetWidth, h = card.offsetHeight;
+  let left = r.left + r.width / 2 - w / 2 - host.left;
+  left = Math.max(12, Math.min(host.width - w - 12, left));
+  let top = r.bottom - host.top + 10;
+  if (top + h > host.height - 12) top = Math.max(70, r.top - host.top - h - 10);
+  card.style.left = left + 'px';
+  card.style.top = top + 'px';
+}
+
+$('#dictCard').addEventListener('click', async (e) => {
+  const st = dictState;
+  if (!st) return;
+  const b = e.target.closest('[data-dc], [data-tab], [data-alt]');
+  if (!b) return;
+  if (b.dataset.tab !== undefined) { st.tab = Number(b.dataset.tab); renderDict(); return; }
+  if (b.dataset.alt !== undefined) { st.alt = Number(b.dataset.alt); st.tab = 0; const h = st.alt >= 0 ? st.data.alternatives[st.alt] : st.data; markJaRange(st, h.surface); renderDict(); return; }
+  const a = b.dataset.dc, v = dictView();
+  if (a === 'close') closeDict(true);
+  else if (a === 'speak') speak(v.word, st.data.lang, st.data.lang === 'en' ? st.data.audioUrl : '');
+  else if (a === 'detail') { st.detailOpen = !st.detailOpen; renderDict(); }
+  else if (a === 'vocab') {
+    if (v.saved) { await backend.vocabRemove(v.saved.id); vocabItems = vocabItems.filter((x) => x.id !== v.saved.id); }
+    else {
+      const s = cur.sentences[st.i], r = st.data, h = v.h;
+      const f = r.lang === 'ja'
+        ? { lang: 'ja', word: h.lemma, reading: h.reading, surface: h.surface, meaning: h.gloss }
+        : { lang: 'en', word: r.lemma, surface: r.query, phonetic: r.main ? r.main.phonetic : '', meaning: r.main ? r.main.meanings.slice(0, 4).join('\n') : (r.self ? r.self.meanings.join('\n') : ''), tags: r.main ? r.main.tags : [] };
+      f.src = { itemId: cur.id, title: cur.title, i: st.i, text: s.text, translation: s.translation || '' };
+      const res = await backend.vocabAdd(f);
+      if (res && res.item && !res.existed) vocabItems.unshift(res.item);
+    }
+    markVocabInLyrics();
+    renderDict();
+    renderVocabBtn();
+  }
+});
+// 点卡片外面就关掉（双击别的词时会马上打开新的卡片）
+document.addEventListener('mousedown', (e) => {
+  if (dictState && !e.target.closest('#dictCard')) closeDict(!e.target.closest('#player .controls'));
+}, true);
+window.addEventListener('resize', placeDict);
+lyrics.addEventListener('scroll', () => { if (dictState) placeDict(); }, { passive: true });
+lyrics.addEventListener('dblclick', (e) => {
+  clearTimeout(clickTimer);
+  if (!IS_APP || !cur) return;
+  const w = e.target.closest('.w, .jw');
+  if (!w) return;
+  e.preventDefault();
+  const sel = window.getSelection && window.getSelection();
+  if (sel) sel.removeAllRanges();
+  openDict(w, Number(w.closest('.line').dataset.i));
+});
+// 收进生词本的词在歌词里加一条浅色下划线
+function markVocabInLyrics() {
+  if (!cur) return;
+  const ja = itemLang(cur) === 'ja';
+  lyrics.querySelectorAll(ja ? '.jw' : '.w').forEach((x) => x.classList.toggle('vw', vocabHas(ja ? 'ja' : 'en', x.textContent)));
+}
+
+// ---------- 生词本 ----------
+let vocabLang = curLang;
+let clipAudio = null; // 生词本里“听原句”
+const dueCount = (lang) => { const end = new Date(); end.setHours(23, 59, 59, 999); return vocabItems.filter((v) => (!lang || v.lang === lang) && v.due <= end.getTime()).length; };
+function renderVocabBtn() {
+  if (!IS_APP) return;
+  const n = dueCount();
+  $('#vocabBtn').innerHTML = `${icon('book')}生词本${n ? `<span class="pcount" title="今天要复习 ${n} 个">${n}</span>` : ''}`;
+}
+function dueText(v) {
+  const d = v.due - Date.now(), DAY = 86400000;
+  if (d <= 0 || d < 3600000) return '今天复习';
+  const end = new Date(); end.setHours(23, 59, 59, 999);
+  if (v.due <= end.getTime()) return '今天复习';
+  const days = Math.max(1, Math.round(d / DAY));
+  return days === 1 ? '明天复习' : `${days} 天后复习`;
+}
+function openVocab() {
+  stopClip();
+  vocabLang = curLang;
+  $('#home').hidden = true; $('#vocab').hidden = false; $('#mini').hidden = true;
+  renderVocab();
+}
+function closeVocab() {
+  stopClip();
+  $('#vocab').hidden = true; $('#home').hidden = false;
+  renderHome(); updateMini();
+}
+function renderVocab() {
+  const seg = $('#vocabLang');
+  seg.innerHTML = Object.entries(LANG_UI).map(([k, l]) => `<button class="jg-button" type="button" data-vl="${k}" aria-pressed="${k === vocabLang}">${l}<span class="cnt">${vocabItems.filter((v) => v.lang === k).length || ''}</span></button>`).join('');
+  const list = vocabItems.filter((v) => v.lang === vocabLang);
+  const due = dueCount(vocabLang);
+  $('#vocabMeta').textContent = list.length ? `共 ${list.length} 个 · 今天要复习 ${due} 个` : '';
+  $('#reviewBtn').innerHTML = `${icon('refresh')}${due ? `开始复习（${due}）` : '今天没有要复习的'}`;
+  $('#reviewBtn').disabled = !due;
+  const main = $('#vocabMain');
+  if (!list.length) {
+    main.innerHTML = `<div class="empty"><div class="cover" style="${coverStyle('vocab-' + vocabLang)}">${icon('book')}</div>
+      <h2>${LANG_UI[vocabLang]}生词本还是空的</h2><p>播放时双击歌词里不认识的词，在查词卡片上点“加入生词本”，它就会出现在这里。</p></div>`;
+    return;
+  }
+  main.innerHTML = `<div class="rows vocab-rows">${list.map((v) => {
+    const it = v.src && items.find((x) => x.id === v.src.itemId && x.status === 'ready');
+    return `<div class="row vocab-row" data-id="${esc(v.id)}">
+      <div class="row-body">
+        <p class="row-title"><b lang="${v.lang === 'ja' ? 'ja' : 'en'}">${esc(v.word)}</b>${v.reading && v.reading !== v.word ? ` <span class="v-ph" lang="ja">${esc(v.reading)}</span>` : ''}${v.phonetic ? ` <span class="v-ph">/${esc(v.phonetic)}/</span>` : ''}</p>
+        <p class="v-mean">${esc((v.meaning || '').split('\n').slice(0, 2).join('；'))}</p>
+        <p class="row-meta">${v.src ? `出自：${esc(v.src.title)} · ` : ''}${dueText(v)}</p>
+      </div>
+      <div class="row-actions">
+        <button class="jg-button secondary icon" data-va="speak" type="button" aria-label="发音" title="发音">${icon('speaker')}</button>
+        ${it ? `<button class="jg-button secondary icon" data-va="clip" type="button" aria-label="听原句" title="听原句">${icon('play')}</button>` : ''}
+        <button class="jg-button secondary icon" data-va="del" type="button" aria-label="从生词本删除" title="从生词本删除">${icon('trash')}</button>
+      </div></div>`;
+  }).join('')}</div>`;
+}
+$('#vocabLang').addEventListener('click', (e) => { const b = e.target.closest('[data-vl]'); if (b) { vocabLang = b.dataset.vl; renderVocab(); } });
+$('#vocabMain').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-va]');
+  if (!b) return;
+  const v = vocabItems.find((x) => x.id === b.closest('[data-id]').dataset.id);
+  if (!v) return;
+  const a = b.dataset.va;
+  if (a === 'speak') speak(v.word, v.lang);
+  else if (a === 'clip') playClip(v);
+  else if (a === 'del') {
+    if (!b.dataset.armed) { b.dataset.armed = '1'; b.classList.add('danger'); b.innerHTML = '确认删除'; b.style.width = 'auto'; b.style.padding = '8px 16px'; setTimeout(() => { if (b.isConnected) renderVocab(); }, 3000); return; }
+    await backend.vocabRemove(v.id);
+    vocabItems = vocabItems.filter((x) => x.id !== v.id);
+    renderVocab(); renderVocabBtn();
+  }
+});
+// 听原句：用单独的播放器放那一句，不打乱正在听的材料
+function playClip(v) {
+  const it = v.src && items.find((x) => x.id === v.src.itemId);
+  const s = it && it.sentences[v.src.i];
+  if (!s || !it.audioUrl) return;
+  stopClip();
+  if (!audio.paused) audio.pause();
+  const a = new Audio(it.audioUrl);
+  clipAudio = a;
+  a.preservesPitch = true;
+  a.addEventListener('loadedmetadata', () => { a.currentTime = Math.max(0, s.start - 0.05); a.play().catch(() => {}); }, { once: true });
+  a.addEventListener('timeupdate', () => { if (a.currentTime >= s.end + 0.1) stopClip(); });
+}
+function stopClip() { if (clipAudio) { clipAudio.pause(); clipAudio.removeAttribute('src'); clipAudio = null; } }
+
+// ---------- 单词卡片复习 ----------
+// 正面只有单词，点“显示答案”（或空格）看释义，再选 忘了 / 模糊 / 记得（键盘 1 / 2 / 3）。“忘了”的词本轮最后再出一次。
+const rdlg = $('#reviewDialog');
+let review = null; // { queue, done, total, show }
+const RATES = [['again', '忘了', '1'], ['hard', '模糊', '2'], ['good', '记得', '3']];
+function nextIvlText(v, rating) {
+  if (rating === 'again') return '10 分钟';
+  const ivl = rating === 'hard' ? Math.max(1, Math.round(v.ivl * 1.2)) : (v.reps === 0 || v.ivl < 1 ? 1 : v.ivl < 3 ? 3 : Math.round(v.ivl * v.ease));
+  return ivl === 1 ? '1 天' : `${ivl} 天`;
+}
+function startReview() {
+  const end = new Date(); end.setHours(23, 59, 59, 999);
+  const queue = vocabItems.filter((v) => v.lang === vocabLang && v.due <= end.getTime()).sort((a, b) => a.due - b.due);
+  if (!queue.length) return;
+  review = { queue, done: 0, total: queue.length, show: false };
+  renderReview();
+  rdlg.showModal();
+}
+function renderReview() {
+  const box = $('#reviewBody');
+  if (!review.queue.length) {
+    box.innerHTML = `<div class="rv-done"><div class="cover" style="${coverStyle('done')}">${icon('check')}</div><h2>今天的复习完成了</h2>
+      <p class="jg-muted">一共复习了 ${review.total} 个词。明天再来。</p><button class="jg-button" type="button" data-rv="close">完成</button></div>`;
+    return;
+  }
+  const v = review.queue[0];
+  const lang = v.lang === 'ja' ? 'ja' : 'en';
+  box.innerHTML = `
+    <div class="rv-top"><span class="jg-muted">第 ${Math.min(review.done + 1, review.total)} / ${review.total} 个</span>
+      <button class="jg-button secondary round dc-icon" type="button" data-rv="close" aria-label="结束复习" title="结束复习">${icon('close')}</button></div>
+    <div class="rv-card">
+      <p class="rv-word" lang="${lang}">${esc(v.word)}</p>
+      ${review.show ? `
+        <p class="rv-ph">${v.reading && v.reading !== v.word ? `<span lang="ja">${esc(v.reading)}</span>` : ''}${v.phonetic ? `/${esc(v.phonetic)}/` : ''}
+          <button class="jg-button secondary round dc-icon" type="button" data-rv="speak" aria-label="发音" title="发音">${icon('speaker')}</button></p>
+        ${v.tags && v.tags.length ? `<div class="dc-tags rv-tags">${v.tags.map((t) => `<span class="jg-badge">${esc(t)}</span>`).join('')}</div>` : ''}
+        <div class="rv-mean">${esc(v.meaning || '（没有记下释义）').replace(/\n/g, '<br>')}</div>
+        ${v.src && v.src.text ? `<div class="rv-src"><p lang="${lang}">${esc(v.src.text)}</p>${v.src.translation ? `<p class="jg-muted">${esc(v.src.translation)}</p>` : ''}
+          <p class="jg-muted rv-from">出自：${esc(v.src.title)}${items.some((x) => x.id === v.src.itemId) ? ` · <button class="dc-chip" type="button" data-rv="clip">${icon('play')}听原句</button>` : ''}</p></div>` : ''}` : ''}
+    </div>
+    <div class="rv-actions">${review.show
+      ? RATES.map(([r, l, k]) => `<button class="jg-button ${r === 'good' ? '' : 'secondary'} rv-rate" type="button" data-rate="${r}"><b>${l}</b><small>${nextIvlText(v, r)}后 · ${k}</small></button>`).join('')
+      : '<button class="jg-button rv-show" type="button" data-rv="show">显示答案<small>空格</small></button>'}</div>`;
+}
+async function rateCard(rating) {
+  const v = review.queue.shift();
+  const nv = await backend.vocabRate(v.id, rating);
+  const k = vocabItems.findIndex((x) => x.id === v.id);
+  if (nv && k >= 0) vocabItems[k] = nv;
+  if (rating === 'again') review.queue.push(nv || v); else review.done++;
+  review.show = false;
+  stopClip();
+  renderReview();
+}
+function reviewKey(e) {
+  if (!review) return;
+  if (e.key === 'Escape') return; // 交给对话框自己关
+  if (!review.queue.length) return;
+  if (!review.show && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); review.show = true; renderReview(); return; }
+  if (review.show) { const r = RATES.find(([, , k]) => k === e.key); if (r) { e.preventDefault(); rateCard(r[0]); } }
+}
+$('#reviewBody').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-rv], [data-rate]');
+  if (!b) return;
+  if (b.dataset.rate) return rateCard(b.dataset.rate);
+  const v = review.queue[0];
+  const a = b.dataset.rv;
+  if (a === 'close') rdlg.close();
+  else if (a === 'show') { review.show = true; renderReview(); }
+  else if (a === 'speak' && v) speak(v.word, v.lang);
+  else if (a === 'clip' && v) playClip(v);
+});
+rdlg.addEventListener('close', () => { stopClip(); review = null; renderVocab(); renderVocabBtn(); });
+$('#reviewBtn').onclick = startReview;
+$('#vocabBack').innerHTML = icon('back');
+$('#vocabBack').onclick = closeVocab;
+$('#vocabBtn').onclick = openVocab;
+
+// ---------- 设置里的查词词典 ----------
+let dictInfo = null;
+async function renderDictSettings(refresh) {
+  if (refresh || !dictInfo) dictInfo = await backend.dictList();
+  for (const lang of ['en', 'ja']) {
+    const sel = dictInfo.sel[lang];
+    const list = dictInfo.list.filter((d) => d.lang === lang).sort((a, b) => {
+      const ia = sel.indexOf(a.path), ib = sel.indexOf(b.path);
+      return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.aux - b.aux;
+    });
+    $(lang === 'en' ? '#dictEn' : '#dictJa').innerHTML = list.length
+      ? list.map((d) => `<label class="dict-opt"><input type="checkbox" data-dl="${lang}" value="${esc(d.path)}"${sel.includes(d.path) ? ' checked' : ''}><span>${esc(d.name)}${d.aux ? '<small>辅助</small>' : ''}</span></label>`).join('')
+      : `<p class="jg-muted tip">没有找到${LANG_UI[lang]}词典${lang === 'en' ? '（简明释义照常可用）' : ''}。</p>`;
+  }
+}
+$('#dictSection').addEventListener('change', async (e) => {
+  const c = e.target.closest('[data-dl]');
+  if (!c) return;
+  const lang = c.dataset.dl;
+  const paths = [...document.querySelectorAll(`[data-dl="${lang}"]:checked`)].map((x) => x.value);
+  dictInfo.sel = { ...dictInfo.sel, ...(await backend.dictSet(lang, paths)) };
+});
+$('#dictAddBtn').onclick = async () => { if (await backend.dictAdd()) renderDictSettings(true); };
+
 // ---------- 设置（仅 Mac 应用） ----------
 const sdlg = $('#settingsDialog');
 async function openSettings() {
@@ -1243,6 +1640,7 @@ async function openSettings() {
   $('#gClear').disabled = !st.hasGoogleKey;
   trState = await backend.trGet();
   renderTr();
+  renderDictSettings(true);
   $('#trStatus').innerHTML = '&nbsp;';
   sdlg.showModal();
 }
@@ -1400,16 +1798,23 @@ lyrics.addEventListener('click', (e) => {
   // 遮住的词：点一下偷看（不跳转）
   const mw = e.target.closest('.w.m');
   if (mw && !mw.classList.contains('rv') && !mw.classList.contains('peek')) { mw.classList.add('peek'); return; }
-  // 点当前句里的某个词：从这个词开始读；点别的句子：从句首开始
+  // 点当前句里的某个词：从这个词开始读；点别的句子：从句首开始。
+  // 稍等一下再跳：如果其实是双击（查词），就不跳了
+  if (e.detail > 1) return;
   const w = e.target.closest('.w');
-  if (w && i === idx) {
-    const k = Number(w.dataset.k);
-    const st = Math.max(cur.sentences[i].start, wordsOf(i)[k][0] - 0.05);
-    seekTo(k === 0 ? seekPos(i) : st, true);
-    return;
-  }
-  seekSentence(i, true);
+  clearTimeout(clickTimer);
+  clickTimer = setTimeout(() => {
+    if (!cur || dictState) return;
+    if (w && i === idx) {
+      const k = Number(w.dataset.k);
+      const st = Math.max(cur.sentences[i].start, wordsOf(i)[k][0] - 0.05);
+      seekTo(k === 0 ? seekPos(i) : st, true);
+      return;
+    }
+    seekSentence(i, true);
+  }, IS_APP ? 240 : 0);
 });
+let clickTimer = null;
 // 手动滚动歌词后，几秒无操作自动回到当前句
 const userScrolled = () => {
   userScrollUntil = Date.now() + 4000;
@@ -1433,7 +1838,9 @@ seekEl.addEventListener('change', () => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (rdlg.open) return reviewKey(e);
   if (dlg.open || pdlg.open || sdlg.open || $('#player').hidden) return;
+  if (e.key === 'Escape' && dictState) { e.preventDefault(); closeDict(true); return; }
   if (e.target.matches('input, textarea')) return;
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'ArrowLeft') { e.preventDefault(); prevSentence(); }
@@ -1471,6 +1878,7 @@ async function start() {
     throw e;
   }
   $('#lock').hidden = true; $('#home').hidden = false;
+  if (IS_APP) { try { vocabItems = await backend.vocabList(); } catch { vocabItems = []; } }
   syncPlayState();
   applySettings();
   renderHome();

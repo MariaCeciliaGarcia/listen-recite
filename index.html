@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' file: blob: data:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' file: blob: data: lrdict:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-src lrdict:">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f3f6fb">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -24,6 +24,7 @@
         <h1>听背</h1>
         <span class="jg-muted">把材料变成能循环听的音频</span>
       </div>
+      <button id="vocabBtn" class="jg-button secondary nodrag app-only" type="button"></button>
       <button id="settingsBtn" class="jg-button secondary nodrag app-only" type="button"></button>
       <button id="phoneBtn" class="jg-button secondary nodrag app-only" type="button"></button>
       <button id="addBtn" class="jg-button nodrag app-only" type="button"></button>
@@ -39,6 +40,20 @@
       </button>
       <button id="miniPlay" class="jg-button secondary round" type="button" aria-label="播放/暂停"></button>
     </div>
+  </section>
+
+  <!-- 生词本 -->
+  <section id="vocab" class="view" hidden>
+    <header class="jg-header bar drag">
+      <button id="vocabBack" class="jg-button secondary round nodrag" type="button" aria-label="返回列表"></button>
+      <div class="player-title"><h2>生词本</h2><span id="vocabMeta" class="jg-muted"></span></div>
+      <span class="bar-spacer"></span>
+    </header>
+    <nav class="lang-bar vocab-bar" aria-label="生词本语言">
+      <div id="vocabLang" class="jg-segment" role="group" aria-label="生词本语言"></div>
+      <button id="reviewBtn" class="jg-button nodrag" type="button"></button>
+    </nav>
+    <main id="vocabMain" class="home-main vocab-main"></main>
   </section>
 
   <!-- 手机网页版：口令解锁 -->
@@ -69,6 +84,7 @@
 
     <div id="lyrics" class="lyrics" tabindex="-1" aria-live="off"></div>
     <div id="pStatus" class="p-status jg-toolbar" role="status" aria-live="polite" hidden></div>
+    <div id="dictCard" class="dict-card jg-toolbar" role="dialog" aria-label="查词" hidden></div>
 
     <footer class="jg-toolbar controls">
       <div class="seek">
@@ -181,8 +197,23 @@
           <button id="trRedoBtn" class="jg-button secondary" type="button">重新翻译机器译文</button>
         </div>
       </section>
+      <hr class="jg-divider">
+      <section id="dictSection" class="jg-stack tr-section" aria-labelledby="dictHead">
+        <h3 id="dictHead" class="tr-head">查词词典</h3>
+        <p class="jg-muted tip">播放页里双击一个词就能查。英语的简明释义用软件自带的 ECDICT；下面勾选的是本机找到的词典（欧路词典里的 MDX 文件），用来看详细释义和真人发音。只在这台 Mac 上读取，不会上传。</p>
+        <div class="dict-cols">
+          <div><span class="jg-label">英语</span><div id="dictEn" class="dict-list"></div></div>
+          <div><span class="jg-label">日语</span><div id="dictJa" class="dict-list"></div></div>
+        </div>
+        <div class="jg-row end"><button id="dictAddBtn" class="jg-button secondary" type="button">添加词典文件…</button></div>
+      </section>
       <div class="jg-row end"><button id="gClose" class="jg-button" type="button">关闭</button></div>
     </div>
+  </dialog>
+
+  <!-- 单词卡片复习 -->
+  <dialog id="reviewDialog" class="jg-dialog jg-surface review-dialog app-only" aria-label="复习生词">
+    <div id="reviewBody" class="review-body"></div>
   </dialog>
 
   <!-- 手机收听弹窗 -->
