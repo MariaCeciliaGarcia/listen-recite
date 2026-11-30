@@ -218,6 +218,7 @@ function rowEl(it) {
     actions = `<button class="jg-button secondary" data-act="retry" type="button">${icon('refresh')}${it.source === 'import' ? '重新识别' : '重新生成'}</button>`;
   } else {
     meta = `${it.sentences.length} 句 · ${fmt(it.duration)} · ${sourceLabel(it)}`;
+    if (it.wordsPending) meta += ` · ${esc(it.wordsPending)}`;
     if (it.source === 'import' && it.match != null) {
       const pct = Math.round(it.match * 100);
       meta += pct >= 85 ? ` · 与原文吻合 ${pct}%` : ` · <span class="err">与原文只吻合 ${pct}%，个别句子的位置可能不准</span>`;
@@ -297,11 +298,61 @@ function indexAt(t) {
   return 0;
 }
 
+// 英语条目逐词高亮：每个词包一层 <span class="w">，与 text 按空格切开的词一一对应（sentence.words 也是这个顺序）
+const wordMode = () => !!cur && itemLang(cur) === 'en';
+const tokensOf = (s) => String(s.text).split(/\s+/).filter(Boolean);
+function lineText(s) {
+  if (!wordMode()) return esc(s.text);
+  return tokensOf(s).map((w, k) => `<span class="w" data-k="${k}">${esc(w)}</span>`).join(' ');
+}
 function buildLyrics() {
   lyrics.lang = itemLang(cur);
   lyrics.innerHTML = cur.sentences.map((s, i) =>
-    `<div class="line" data-i="${i}" role="button" tabindex="-1"><div class="en">${esc(s.text)}</div>${s.translation ? `<div class="zh">${esc(s.translation)}</div>` : ''}</div>`).join('');
+    `<div class="line" data-i="${i}" role="button" tabindex="-1"><div class="en">${lineText(s)}</div>${s.translation ? `<div class="zh">${esc(s.translation)}</div>` : ''}</div>`).join('');
+  estCache.clear();
+  lit = { line: -1, word: -2, after: false };
 }
+
+// 每句里每个词的 [开始, 结束]：有对齐结果就用；还没对齐好（或旧条目）时按字数在句子里估算
+const estCache = new Map();
+function wordsOf(i) {
+  const s = cur.sentences[i];
+  const n = tokensOf(s).length;
+  if (Array.isArray(s.words) && s.words.length === n) return s.words;
+  if (!estCache.has(i)) {
+    const S = s.start, E = Math.max(s.end, S + 0.1);
+    const w = tokensOf(s).map((t) => Math.max(1, t.replace(/[^\p{L}\p{N}]/gu, '').length) + 1);
+    const sum = w.reduce((a, b) => a + b, 0) || 1;
+    let acc = 0;
+    estCache.set(i, w.map((x) => { const a = S + ((E - S) * acc) / sum; acc += x; return [a, S + ((E - S) * acc) / sum]; }));
+  }
+  return estCache.get(i);
+}
+
+// 当前句里：读过的词 said、正在读的词 now，其余是还没读到的
+let lit = { line: -1, word: -2, after: false };
+function updateWords() {
+  if (!wordMode() || $('#player').hidden || idx < 0) return;
+  const line = lyrics.children[idx];
+  if (!line) return;
+  const t = audio.currentTime;
+  const ws = wordsOf(idx);
+  let k = -1;
+  for (let j = ws.length - 1; j >= 0; j--) if (t >= ws[j][0] - 0.03) { k = j; break; }
+  const after = t > cur.sentences[idx].end + 0.2; // 这句已经读完（句间停顿里）：不再标“正在读”
+  if (lit.line === idx && lit.word === k && lit.after === after) return;
+  if (lit.line !== idx && lyrics.children[lit.line]) {
+    for (const w of lyrics.children[lit.line].querySelectorAll('.w')) w.className = 'w';
+  }
+  const spans = line.querySelectorAll('.w');
+  for (let j = 0; j < spans.length; j++) {
+    spans[j].classList.toggle('said', j < k || (after && j === k));
+    spans[j].classList.toggle('now', j === k && !after);
+  }
+  lit = { line: idx, word: k, after };
+}
+// 播放时每一帧刷新一次，词的切换不会慢半拍
+(function frame() { if (!audio.paused) updateWords(); requestAnimationFrame(frame); })();
 
 function setActive(i, instant) {
   if (i === idx && !instant) return;
@@ -393,6 +444,7 @@ function seekTo(t, play) {
   const i = indexAt(t);
   lock = i;
   setActive(i);
+  updateWords();
   if (play && audio.paused) audio.play().catch(() => {});
   refreshProgress();
 }
@@ -437,6 +489,7 @@ function tick() {
   } else {
     setActive(indexAt(t));
   }
+  updateWords();
   refreshProgress();
 }
 setInterval(tick, 40);
@@ -903,7 +956,17 @@ document.addEventListener('click', (e) => { if (!e.target.closest('.speed-wrap')
 
 lyrics.addEventListener('click', (e) => {
   const line = e.target.closest('.line');
-  if (line) seekSentence(Number(line.dataset.i), true);
+  if (!line) return;
+  const i = Number(line.dataset.i);
+  // 点当前句里的某个词：从这个词开始读；点别的句子：从句首开始
+  const w = e.target.closest('.w');
+  if (w && i === idx) {
+    const k = Number(w.dataset.k);
+    const st = Math.max(cur.sentences[i].start, wordsOf(i)[k][0] - 0.05);
+    seekTo(k === 0 ? seekPos(i) : st, true);
+    return;
+  }
+  seekSentence(i, true);
 });
 // 手动滚动歌词后，几秒无操作自动回到当前句
 const userScrolled = () => {
@@ -938,7 +1001,17 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- 启动 ----------
-backend.onUpdate((item) => { upsert(item); if (!$('#home').hidden) renderHome(); });
+backend.onUpdate((item) => {
+  upsert(item);
+  // 正在播放的这条在后台对齐好了每个词的时间：直接换上，不打断播放
+  if (cur && item.id === cur.id && item.status === 'ready' && item.rev === cur.rev && item.sentences.length === cur.sentences.length) {
+    cur.sentences.forEach((s, i) => { s.words = item.sentences[i].words; });
+    cur.wordsPending = item.wordsPending;
+    estCache.clear(); lit = { line: -1, word: -2, after: false };
+    updateWords();
+  }
+  if (!$('#home').hidden) renderHome();
+});
 backend.onPhone((st) => { phone = st; if (pdlg.open) renderPhone(); });
 async function start() {
   try { items = await backend.list(); } catch (e) {
