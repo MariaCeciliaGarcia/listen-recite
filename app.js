@@ -23,8 +23,14 @@ const ICON = {
   phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
   upload: '<path d="M12 16V5"/><path d="M7.5 9.5 12 5l4.5 4.5"/><path d="M4.5 15v3.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V15"/>',
   film: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M10 9.2v5.6l4.6-2.8z"/>',
+  flag: '<path d="M6 21V4.5"/><path d="M6 4.5h11.5l-2.4 4.2 2.4 4.3H6"/>',
+  mic: '<rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/>',
+  stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2.5"/>',
+  sliders: '<path d="M4 7h9M18.5 7H20M4 17h3.5M12.5 17H20"/><circle cx="15.8" cy="7" r="2.3"/><circle cx="10" cy="17" r="2.3"/>',
+  ear: '<path d="M7 9.5a5 5 0 0 1 10 0c0 3-2.5 3.8-3.3 6.2-.6 1.8-1.8 3.3-3.7 3.3a3 3 0 0 1-3-3"/><path d="M10 9.8a2 2 0 0 1 4 0c0 1.2-1 1.6-1.5 2.4"/>',
+  user: '<circle cx="12" cy="8" r="3.8"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
 };
-const FILLED = new Set(['play', 'pause', 'prev', 'next']);
+const FILLED = new Set(['play', 'pause', 'prev', 'next', 'stop']);
 const icon = (name) => `<svg class="jg-icon${FILLED.has(name) ? ' fill' : ''}" viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`;
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (sec) => { sec = Math.max(0, Math.round(sec || 0)); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); };
@@ -112,9 +118,16 @@ let lock = 0;       // 单句循环时锁定的句子
 let seeking = false;
 let userScrollUntil = 0;
 let scrollBackTimer = null;
-const settings = Object.assign({ loop: 'all', rate: 1 }, JSON.parse(localStorage.getItem('lr.settings') || '{}'));
+const MASKS = { off: '不遮挡', follow: '读到才显示', cloze: '随机挖空' };
+const PAUSES = [0, 1, 1.5, 2];   // 跟读停顿：这句时长的几倍
+const REPEATS = [1, 2, 3, 5];    // 每句放几遍再往下
+const settings = Object.assign({ loop: 'all', rate: 1, mask: 'off', pause: 0, repeat: 1, onlyHard: false }, JSON.parse(localStorage.getItem('lr.settings') || '{}'));
 if (!LOOPS[settings.loop]) settings.loop = 'all';
 if (!SPEEDS.includes(settings.rate)) settings.rate = 1;
+if (!MASKS[settings.mask]) settings.mask = 'off';
+if (!PAUSES.includes(settings.pause)) settings.pause = 0;
+if (!REPEATS.includes(settings.repeat)) settings.repeat = 1;
+settings.onlyHard = settings.onlyHard === true;
 const saveSettings = () => localStorage.setItem('lr.settings', JSON.stringify(settings));
 
 // ---------- 首页 ----------
@@ -218,6 +231,8 @@ function rowEl(it) {
     actions = `<button class="jg-button secondary" data-act="retry" type="button">${icon('refresh')}${it.source === 'import' ? '重新识别' : '重新生成'}</button>`;
   } else {
     meta = `${it.sentences.length} 句 · ${fmt(it.duration)} · ${sourceLabel(it)}`;
+    const hardN = it.sentences.filter((s) => s.hard).length;
+    if (hardN) meta += ` · 难句 ${hardN}`;
     if (it.wordsPending) meta += ` · ${esc(it.wordsPending)}`;
     if (it.source === 'import' && it.match != null) {
       const pct = Math.round(it.match * 100);
@@ -280,7 +295,7 @@ function updateMini() {
   $('#miniSub').textContent = (settings.loop === 'one' ? '单句循环' : LOOPS[settings.loop].label) + ' · ' + settings.rate + 'x';
   $('#miniCover').setAttribute('style', coverStyle(cur.id));
   $('#miniCover').innerHTML = icon('note');
-  $('#miniPlay').innerHTML = icon(audio.paused ? 'play' : 'pause');
+  $('#miniPlay').innerHTML = icon(isPlaying() ? 'pause' : 'play');
 }
 
 // ---------- 播放页 ----------
@@ -301,16 +316,39 @@ function indexAt(t) {
 // 英语条目逐词高亮：每个词包一层 <span class="w">，与 text 按空格切开的词一一对应（sentence.words 也是这个顺序）
 const wordMode = () => !!cur && itemLang(cur) === 'en';
 const tokensOf = (s) => String(s.text).split(/\s+/).filter(Boolean);
-function lineText(s) {
+// 背诵遮挡（只对英语）：被遮住的词留出同样宽度的浅色条，读到这个词时才露出来（只在当前句里）；
+// 点一下遮住的词可以偷看。“随机挖空”每句挖掉约四成的词（优先长一点的词），同一批每次打开都一样，“换一批”重新抽。
+let maskSeed = (Date.now() & 0xffff) || 1;
+const rand01 = (a, b, c) => (Math.imul(a ^ Math.imul(b + 1, 73856093) ^ Math.imul(c + 1, 19349663), 2654435761) >>> 0) / 4294967296;
+function maskedSet(s, i) {
+  if (!wordMode() || settings.mask === 'off') return new Set();
+  const cand = tokensOf(s).map((t, k) => [k, t.replace(/[^\p{L}\p{N}]/gu, '')]).filter(([, w]) => w.length > 0);
+  if (settings.mask === 'follow') return new Set(cand.map(([k]) => k));
+  const want = Math.max(1, Math.round(cand.length * 0.4));
+  const ranked = cand.map(([k, w]) => [k, rand01(maskSeed, i, k) + (w.length >= 4 ? 0.35 : 0)]).sort((a, b) => b[1] - a[1]);
+  return new Set(ranked.slice(0, want).map(([k]) => k));
+}
+function lineText(s, i) {
   if (!wordMode()) return esc(s.text);
-  return tokensOf(s).map((w, k) => `<span class="w" data-k="${k}">${esc(w)}</span>`).join(' ');
+  const m = maskedSet(s, i);
+  return tokensOf(s).map((w, k) => `<span class="w${m.has(k) ? ' m' : ''}" data-k="${k}">${esc(w)}</span>`).join(' ');
 }
 function buildLyrics() {
   lyrics.lang = itemLang(cur);
   lyrics.innerHTML = cur.sentences.map((s, i) =>
-    `<div class="line" data-i="${i}" role="button" tabindex="-1"><div class="en">${lineText(s)}</div>${s.translation ? `<div class="zh">${esc(s.translation)}</div>` : ''}</div>`).join('');
+    `<div class="line${s.hard ? ' hard' : ''}" data-i="${i}" role="button" tabindex="-1"><div class="en">${lineText(s, i)}</div>${s.translation ? `<div class="zh">${esc(s.translation)}</div>` : ''}`
+    + `<button class="mark" type="button" tabindex="-1" aria-label="标记为难句" title="标记为难句（M）">${icon('flag')}</button></div>`).join('');
   estCache.clear();
   lit = { line: -1, word: -2, after: false };
+}
+function rebuildLyrics() {
+  if (!cur) return;
+  const keep = idx;
+  buildLyrics();
+  idx = -1;
+  setActive(Math.max(keep, 0), true);
+  if (practice && practice.phase === 'result') markPracticeLine();
+  updateWords();
 }
 
 // 每句里每个词的 [开始, 结束]：有对齐结果就用；还没对齐好（或旧条目）时按字数在句子里估算
@@ -342,12 +380,14 @@ function updateWords() {
   const after = t > cur.sentences[idx].end + 0.2; // 这句已经读完（句间停顿里）：不再标“正在读”
   if (lit.line === idx && lit.word === k && lit.after === after) return;
   if (lit.line !== idx && lyrics.children[lit.line]) {
-    for (const w of lyrics.children[lit.line].querySelectorAll('.w')) w.className = 'w';
+    for (const w of lyrics.children[lit.line].querySelectorAll('.w')) w.classList.remove('said', 'now', 'rv');
   }
+  const all = practice && practice.phase === 'result' && practice.i === idx; // 跟读检查的结果：整句露出来对照
   const spans = line.querySelectorAll('.w');
   for (let j = 0; j < spans.length; j++) {
     spans[j].classList.toggle('said', j < k || (after && j === k));
     spans[j].classList.toggle('now', j === k && !after);
+    spans[j].classList.toggle('rv', j <= k || all);
   }
   lit = { line: idx, word: k, after };
 }
@@ -356,7 +396,9 @@ function updateWords() {
 
 function setActive(i, instant) {
   if (i === idx && !instant) return;
+  if (practice && practice.phase === 'result' && i !== practice.i) clearPractice();
   idx = i;
+  updateMarkBtn();
   const lines = lyrics.children;
   for (let j = 0; j < lines.length; j++) {
     const d = Math.abs(j - i);
@@ -384,9 +426,15 @@ async function openItem(it) {
     else { audio.src = SILENT; audio.play().catch(() => {}); }
     audio.currentTime = 0;
     idx = -1; lock = 0;
+    cancelHold(); clearPractice(); playOnce = null;
+    pass = { i: -1, count: 0, armed: false };
+    maskSeed = (Date.now() & 0xffff) || 1;
     buildLyrics();
     registerMediaSession();
+    // 只放难句：从第一句难句开始
+    if (hardOnly()) { const f = firstAllowed(); audio.currentTime = seekPos(f); lock = f; idx = f; }
   }
+  $('#micBtn').hidden = !(IS_APP && wordMode());
   $('#pTitle').textContent = cur.title;
   $('#pMeta').textContent = `${dateLabel(cur.date)} · ${sourceLabel(cur)}`;
   $('#home').hidden = true;
@@ -408,7 +456,8 @@ async function openItem(it) {
 function closePlayer() {
   $('#player').hidden = true;
   $('#home').hidden = false;
-  closeSpeed();
+  closeSpeed(); closePractice();
+  if (practice && practice.phase === 'rec') clearPractice();
   renderHome();
   updateMini();
 }
@@ -417,7 +466,7 @@ function applySettings() {
   audio.preservesPitch = true;
   audio.webkitPreservesPitch = true;
   audio.playbackRate = settings.rate;
-  audio.loop = settings.loop === 'all';
+  audio.loop = settings.loop === 'all' && !ctrlOn(); // 停顿/遍数/只放难句时由 tick 自己处理循环
   const l = LOOPS[settings.loop];
   $('#loopBtn').innerHTML = `${icon(l.icon)}${l.label}`;
   $('#loopBtn').title = '点击切换：整篇循环 / 单句循环 / 顺序播放（L）';
@@ -425,8 +474,12 @@ function applySettings() {
   $('#speedBtn').title = '调整播放速度（变慢不变调）';
   $('#speedMenu').innerHTML = SPEEDS.map((r) =>
     `<button class="jg-button secondary" role="menuitemradio" aria-checked="${r === settings.rate}" aria-pressed="${r === settings.rate}" data-rate="${r}" type="button"><span>${r}x</span>${r === settings.rate ? icon('check') : ''}</button>`).join('');
+  const on = practiceActiveCount();
+  $('#practiceBtn').innerHTML = `${icon('sliders')}练习${on ? `<span class="pcount">${on}</span>` : ''}`;
+  $('#practiceBtn').title = '背诵遮挡、跟读停顿、每句遍数、只放难句';
   saveSettings();
   updateMini();
+  renderStatus();
 }
 
 function cycleLoop() {
@@ -434,10 +487,14 @@ function cycleLoop() {
   settings.loop = order[(order.indexOf(settings.loop) + 1) % order.length];
   if (settings.loop === 'one' && cur) lock = idx;
   applySettings();
+  if (!$('#practiceMenu').hidden) renderPracticeMenu();
 }
 
+// 用户的跳转（拖进度条、点句子、上一句/下一句）：结束停顿、跟读检查，遍数从头算
 function seekTo(t, play) {
   if (!cur) return;
+  cancelHold(); clearPractice(); playOnce = null;
+  pass = { i: -1, count: 0, armed: false };
   const dur = cur.duration || audio.duration || 0;
   t = Math.min(Math.max(0, t), Math.max(0, dur - 0.05));
   audio.currentTime = t;
@@ -454,18 +511,112 @@ function prevSentence() {
   if (!cur) return;
   const i = settings.loop === 'one' ? lock : idx;
   if (audio.currentTime - regionStart(i) > 1.2) return seekSentence(i, true);
-  seekSentence(Math.max(0, i - 1), true);
+  const j = hardOnly() ? prevAllowed(i) : i - 1;
+  seekSentence(j < 0 ? i : j, true);
 }
 function nextSentence() {
   if (!cur) return;
-  const i = (settings.loop === 'one' ? lock : idx) + 1;
-  if (i >= cur.sentences.length) {
+  const base = settings.loop === 'one' ? lock : idx;
+  let i = hardOnly() ? nextAllowed(base) : base + 1;
+  if (i < 0 || i >= cur.sentences.length) {
     if (settings.loop === 'none') return;
-    return seekSentence(0, true);
+    i = firstAllowed();
   }
   seekSentence(i, true);
 }
-function togglePlay() { if (!cur) return; if (audio.paused) audio.play().catch(() => {}); else audio.pause(); }
+// 跟读停顿里也算“在播放”：此时按暂停就是停下来，不再接着放
+const isPlaying = () => !audio.paused || !!hold;
+function togglePlay() {
+  if (!cur) return;
+  if (cancelHold()) return;
+  if (practice && practice.phase === 'rec') return;
+  if (audio.paused) audio.play().catch(() => {}); else audio.pause();
+}
+
+// ---------- 练习：跟读停顿、每句遍数、只放难句 ----------
+// 打开任何一项时，由 tick 接管句与句之间的走向：每句读完（句尾）→ 停顿给你跟读 → 再放一遍 / 下一句 / 下一句难句。
+let hold = null;      // 跟读停顿：{ i, ms, next, timer }
+let playOnce = null;  // 跟读检查里“听原句”：只放这一句，放完就停
+let pass = { i: -1, count: 0, armed: false }; // 当前句已放完几遍；armed = 这一遍还没到句尾
+const hardCount = () => (cur ? cur.sentences.filter((x) => x.hard).length : 0);
+const hardOnly = () => settings.onlyHard && hardCount() > 0;
+const ctrlOn = () => !!cur && (settings.pause > 0 || settings.repeat > 1 || hardOnly());
+const allowed = (i) => !hardOnly() || !!cur.sentences[i].hard;
+function nextAllowed(i) { for (let j = i + 1; j < cur.sentences.length; j++) if (allowed(j)) return j; return -1; }
+function prevAllowed(i) { for (let j = i - 1; j >= 0; j--) if (allowed(j)) return j; return -1; }
+function firstAllowed() { for (let j = 0; j < cur.sentences.length; j++) if (allowed(j)) return j; return 0; }
+function practiceActiveCount() {
+  return (wordMode() && settings.mask !== 'off' ? 1 : 0) + (settings.pause > 0 ? 1 : 0) + (settings.repeat > 1 ? 1 : 0) + (hardOnly() ? 1 : 0);
+}
+
+// 从句首重新放第 j 句（不算用户跳转：遍数接着数）
+function replay(j) {
+  audio.currentTime = seekPos(j);
+  lock = j;
+  if (pass.i !== j) pass = { i: j, count: 0, armed: true }; else pass.armed = true;
+  setActive(j);
+  audio.play().catch(() => {});
+  renderStatus();
+}
+
+// 第 i 句这一遍读完了：决定接下来做什么
+function endPass(i) {
+  pass.count++;
+  let next = null; // null = 放完了，停下
+  if (settings.loop === 'one' || pass.count < settings.repeat) next = () => replay(i);
+  else {
+    const j = nextAllowed(i);
+    if (j === i + 1) next = 'go';                       // 接着往下放，句间停顿照常
+    else if (j > 0) next = () => replay(j);
+    else if (settings.loop === 'all') next = () => replay(firstAllowed());
+  }
+  if (settings.pause > 0) {
+    const s = cur.sentences[i];
+    const ms = Math.max(800, (settings.pause * (s.end - s.start) * 1000) / (audio.playbackRate || 1));
+    audio.pause();
+    const h = { i, ms, next, timer: 0 };
+    h.timer = setTimeout(() => {
+      if (hold !== h) return;
+      hold = null;
+      if (next === 'go') audio.play().catch(() => {});
+      else if (next) next();
+      syncPlayState(); renderStatus();
+    }, ms);
+    hold = h;
+    syncPlayState(); renderStatus();
+    return;
+  }
+  if (next === 'go') { renderStatus(); return; }
+  if (next) next(); else { audio.pause(); renderStatus(); }
+}
+function cancelHold() {
+  if (!hold) return false;
+  clearTimeout(hold.timer);
+  hold = null;
+  syncPlayState(); renderStatus();
+  return true;
+}
+
+// ---------- 难句标记 ----------
+function updateMarkBtn() {
+  if (!cur || idx < 0 || !cur.sentences[idx]) return;
+  const on = !!cur.sentences[idx].hard;
+  $('#markBtn').setAttribute('aria-pressed', String(on));
+  $('#markBtn').classList.toggle('on', on);
+}
+async function toggleMark(i) {
+  if (!IS_APP || !cur || !cur.sentences[i]) return;
+  const on = !cur.sentences[i].hard;
+  for (const it of [cur, items.find((x) => x.id === cur.id)]) {
+    if (!it || !it.sentences[i]) continue;
+    if (on) it.sentences[i].hard = true; else delete it.sentences[i].hard;
+  }
+  if (lyrics.children[i]) lyrics.children[i].classList.toggle('hard', on);
+  updateMarkBtn();
+  applySettings(); // 难句数变了：是否“只放难句”、整篇循环交给谁，都要重新算
+  if (!$('#practiceMenu').hidden) renderPracticeMenu();
+  await backend.mark(cur.id, i, on);
+}
 
 function refreshProgress() {
   if (!cur) return;
@@ -483,7 +634,18 @@ function refreshProgress() {
 function tick() {
   if (!cur) return;
   const t = audio.currentTime;
-  if (settings.loop === 'one') {
+  if (playOnce !== null) {
+    setActive(playOnce);
+    if (!audio.paused && t >= cur.sentences[playOnce].end + 0.08) { audio.pause(); playOnce = null; }
+  } else if (ctrlOn()) {
+    if (settings.loop === 'one' && !audio.paused && (t < regionStart(lock) - 0.3 || t > endOf(lock) + 0.3)) audio.currentTime = seekPos(lock);
+    const i = settings.loop === 'one' ? lock : indexAt(audio.currentTime);
+    const s = cur.sentences[i];
+    if (pass.i !== i) { pass = { i, count: 0, armed: false }; renderStatus(); }
+    if (audio.currentTime < s.end - 0.05) pass.armed = true;
+    if (!audio.paused && !hold && pass.armed && audio.currentTime >= s.end + 0.02) { pass.armed = false; endPass(i); }
+    setActive(i);
+  } else if (settings.loop === 'one') {
     if (t >= endOf(lock) - 0.04 || t < regionStart(lock) - 0.3) audio.currentTime = seekPos(lock);
     setActive(lock);
   } else {
@@ -494,19 +656,25 @@ function tick() {
 }
 setInterval(tick, 40);
 audio.addEventListener('timeupdate', tick);
-audio.addEventListener('play', () => { syncPlayState(); });
+audio.addEventListener('play', () => { if (hold) { clearTimeout(hold.timer); hold = null; renderStatus(); } syncPlayState(); }); // 从系统媒体键等别处开始播放：结束停顿
 audio.addEventListener('pause', () => { syncPlayState(); });
 audio.addEventListener('ended', () => {
   if (!cur) return;
+  if (playOnce !== null) { playOnce = null; return; }
+  if (ctrlOn()) {
+    // 最后一句一直读到音频末尾（导入的音频常见）：在这里算这一遍结束
+    if (!hold && pass.armed) { pass.armed = false; endPass(pass.i >= 0 ? pass.i : idx); }
+    return;
+  }
   if (settings.loop === 'one') { audio.currentTime = seekPos(lock); audio.play().catch(() => {}); }
   else { audio.currentTime = 0; setActive(0); refreshProgress(); syncPlayState(); }
 });
 audio.addEventListener('loadedmetadata', () => { applySettings(); refreshProgress(); });
 
 function syncPlayState() {
-  $('#playBtn').innerHTML = icon(audio.paused ? 'play' : 'pause');
-  $('#playBtn').setAttribute('aria-label', audio.paused ? '播放' : '暂停');
-  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';
+  $('#playBtn').innerHTML = icon(isPlaying() ? 'pause' : 'play');
+  $('#playBtn').setAttribute('aria-label', isPlaying() ? '暂停' : '播放');
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = isPlaying() ? 'playing' : 'paused';
   updateMini();
   if (!$('#home').hidden) renderHome();
 }
@@ -524,8 +692,223 @@ function registerMediaSession() {
 }
 
 // ---------- 速度菜单 ----------
-function openSpeed() { $('#speedMenu').hidden = false; $('#speedBtn').setAttribute('aria-expanded', 'true'); }
+function openSpeed() { closePractice(); $('#speedMenu').hidden = false; $('#speedBtn').setAttribute('aria-expanded', 'true'); }
 function closeSpeed() { $('#speedMenu').hidden = true; $('#speedBtn').setAttribute('aria-expanded', 'false'); }
+
+// ---------- 练习设置菜单 ----------
+function renderPracticeMenu() {
+  const en = wordMode();
+  const seg = (key, opts, label) => `<div class="jg-segment" role="group" aria-label="${label}">${opts.map(([v, l]) =>
+    `<button class="jg-button" type="button" data-set="${key}" data-v="${v}" aria-pressed="${String(settings[key]) === String(v)}">${l}</button>`).join('')}</div>`;
+  const n = hardCount();
+  $('#practiceMenu').innerHTML = `
+    <div class="pm-row"><div class="pm-head"><span class="jg-label">背诵遮挡</span>${en && settings.mask === 'cloze' ? '<button class="jg-button secondary pm-mini" type="button" data-act="reshuffle">换一批</button>' : ''}</div>
+      ${en ? seg('mask', Object.entries(MASKS), '背诵遮挡') : '<p class="jg-muted pm-note">日语暂不支持遮挡。</p>'}
+      ${en ? '<p class="jg-muted pm-note">遮住的词读到时才露出来；点一下遮住的词可以偷看。</p>' : ''}</div>
+    <div class="pm-row"><span class="jg-label">跟读停顿</span>${seg('pause', PAUSES.map((x) => [x, x ? x + ' 倍' : '不停']), '跟读停顿')}
+      <p class="jg-muted pm-note">每句读完停一会儿，留给你跟着说；停多久按这句时长的几倍算。</p></div>
+    <div class="pm-row"><span class="jg-label">每句遍数</span>${seg('repeat', REPEATS.map((x) => [x, x + ' 遍']), '每句遍数')}
+      <p class="jg-muted pm-note">${settings.loop === 'one' ? '现在是单句循环：会一直重复当前句。' : '每句放够遍数再往下。'}</p></div>
+    <div class="pm-row"><span class="jg-label">只放难句</span>${seg('onlyHard', [['false', '关'], ['true', '开']], '只放难句')}
+      <p class="jg-muted pm-note">${n ? `这一条已标记 ${n} 句难句。` : '这一条还没有难句：点句子右边的小旗子，或按 M 标记。'}</p></div>`;
+}
+function openPractice() { closeSpeed(); renderPracticeMenu(); $('#practiceMenu').hidden = false; $('#practiceBtn').setAttribute('aria-expanded', 'true'); }
+function closePractice() { $('#practiceMenu').hidden = true; $('#practiceBtn').setAttribute('aria-expanded', 'false'); }
+$('#practiceBtn').onclick = () => ($('#practiceMenu').hidden ? openPractice() : closePractice());
+$('#practiceMenu').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-set], [data-act]');
+  if (!b) return;
+  if (b.dataset.act === 'reshuffle') { maskSeed = (maskSeed * 7 + 13) & 0xffff || 1; rebuildLyrics(); return; }
+  const key = b.dataset.set, v = b.dataset.v;
+  const before = { mask: settings.mask, hard: hardOnly() };
+  settings[key] = key === 'mask' ? v : key === 'onlyHard' ? v === 'true' : Number(v);
+  if (key === 'mask' && v !== before.mask) rebuildLyrics();
+  applySettings();
+  renderPracticeMenu();
+  // 刚打开“只放难句”而当前句不是难句：跳到下一句难句
+  if (cur && hardOnly() && !before.hard && !allowed(idx)) {
+    const j = nextAllowed(idx);
+    seekSentence(j >= 0 ? j : firstAllowed(), isPlaying());
+  }
+});
+
+// ---------- 状态条（歌词和控制条之间）：跟读停顿倒计时、第几遍、跟读检查 ----------
+function renderStatus() {
+  const box = $('#pStatus');
+  if (!cur) { box.hidden = true; return; }
+  let html = '';
+  if (practice) html = practiceStatusHtml();
+  else if (hold) {
+    html = `<span class="ps-main">${icon('mic')}轮到你说</span><span class="ps-bar"><i style="animation-duration:${Math.round(hold.ms)}ms"></i></span>`;
+  } else if (ctrlOn()) {
+    const bits = [];
+    if (settings.repeat > 1 && settings.loop !== 'one') bits.push(`第 ${Math.min(pass.count + 1, settings.repeat)}/${settings.repeat} 遍`);
+    if (hardOnly()) bits.push(`只放难句（${hardCount()} 句）`);
+    if (settings.pause > 0) bits.push(`跟读停顿 ${settings.pause} 倍`);
+    html = `<span class="ps-info">${bits.map(esc).join(' · ')}</span>`;
+  }
+  box.hidden = !html;
+  if (box.innerHTML !== html) box.innerHTML = html;
+  box.classList.toggle('alert', !!hold || !!practice);
+}
+
+// ---------- 跟读检查（录音 → 本机识别 → 和原文对照） ----------
+let practice = null; // { i, phase: 'wait' | 'rec' | 'check' | 'result' | 'error', ... }
+let mineAudio = null;
+function practiceStatusHtml() {
+  const p = practice;
+  if (p.phase === 'wait') return `<span class="ps-main">${icon('mic')}正在打开麦克风…</span>`;
+  if (p.phase === 'rec') {
+    return `<span class="ps-main rec">${icon('mic')}正在录音：说完停一下会自动结束</span><span class="ps-level"><i></i></span>
+      <button class="jg-button secondary pill ps-btn" type="button" data-ps="stop">${icon('stop')}说完了</button>`;
+  }
+  if (p.phase === 'check') return `<span class="ps-main">${icon('refresh')}正在检查…</span>`;
+  const again = `<button class="jg-button secondary pill ps-btn" type="button" data-ps="again">${icon('mic')}再说一遍</button>`;
+  const done = `<button class="jg-button secondary pill ps-btn" type="button" data-ps="done">完成</button>`;
+  if (p.phase === 'error') return `<span class="ps-main err">${esc(p.msg)}</span>${again}${done}`;
+  const r = p.result;
+  const all = r.said === r.total;
+  return `<span class="ps-main ${all ? 'good' : ''}">${icon(all ? 'check' : 'mic')}说对 ${r.said}/${r.total} 个词</span>
+    <span class="ps-heard" title="${esc(r.heard)}">听到：${esc(r.heard)}</span>
+    <span class="ps-acts"><button class="jg-button secondary pill ps-btn" type="button" data-ps="orig">${icon('ear')}听原句</button>
+    <button class="jg-button secondary pill ps-btn" type="button" data-ps="mine">${icon('user')}听我的</button>${again}${done}</span>`;
+}
+function setMicBtn() {
+  const rec = practice && practice.phase === 'rec';
+  $('#micBtn').innerHTML = icon(rec ? 'stop' : 'mic');
+  $('#micBtn').setAttribute('aria-pressed', String(!!rec));
+  $('#micBtn').classList.toggle('rec', !!rec);
+}
+function markPracticeLine() {
+  const p = practice;
+  const line = lyrics.children[p.i];
+  if (!line || !p.result) return;
+  line.querySelectorAll('.w').forEach((w, k) => {
+    w.classList.toggle('ok', p.result.ok[k] === true);
+    w.classList.toggle('bad', p.result.ok[k] === false);
+  });
+  lit.word = -2; // 让逐词高亮重新刷一遍（整句露出来）
+  updateWords();
+}
+function clearPractice() {
+  const p = practice;
+  if (!p) return;
+  practice = null;
+  if (p.proc) p.proc.onaudioprocess = null;
+  try { if (p.src) p.src.disconnect(); if (p.proc) p.proc.disconnect(); } catch { /* 已断开 */ }
+  if (p.stream) p.stream.getTracks().forEach((t) => t.stop());
+  if (p.ctx && p.ctx.state !== 'closed') p.ctx.close().catch(() => {});
+  if (mineAudio) { mineAudio.pause(); mineAudio = null; }
+  if (p.url) URL.revokeObjectURL(p.url);
+  const line = lyrics.children[p.i];
+  if (line) line.querySelectorAll('.w').forEach((w) => w.classList.remove('ok', 'bad'));
+  lit.word = -2;
+  setMicBtn(); renderStatus();
+}
+// 录音（任意采样率的若干段 Float32）→ 16kHz 单声道 16 位 wav
+function toWav16k(chunks, rate) {
+  let n = 0;
+  for (const c of chunks) n += c.length;
+  const all = new Float32Array(n);
+  let o = 0;
+  for (const c of chunks) { all.set(c, o); o += c.length; }
+  const ratio = rate / 16000;
+  const m = Math.floor(n / ratio);
+  const pcm = new Int16Array(m);
+  for (let i = 0; i < m; i++) {
+    // 每个输出点取对应区间的平均值（简单的低通，避免混叠）
+    const a = Math.floor(i * ratio), b = Math.min(n, Math.max(a + 1, Math.floor((i + 1) * ratio)));
+    let sum = 0;
+    for (let k = a; k < b; k++) sum += all[k];
+    const v = Math.max(-1, Math.min(1, sum / (b - a)));
+    pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + m * 2);
+  const dv = new DataView(buf);
+  const str = (off, t) => { for (let i = 0; i < t.length; i++) dv.setUint8(off + i, t.charCodeAt(i)); };
+  str(0, 'RIFF'); dv.setUint32(4, 36 + m * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true); dv.setUint32(24, 16000, true);
+  dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); str(36, 'data'); dv.setUint32(40, m * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  return buf;
+}
+async function startPractice() {
+  if (!IS_APP || !cur || !wordMode()) return;
+  if (practice && practice.phase === 'rec') return stopRecording();
+  if (practice && (practice.phase === 'wait' || practice.phase === 'check')) return;
+  cancelHold(); playOnce = null; audio.pause(); closePractice(); closeSpeed();
+  const i = settings.loop === 'one' ? lock : Math.max(0, idx);
+  clearPractice();
+  const p = { i, phase: 'wait' };
+  practice = p; renderStatus();
+  const fail = (msg) => { if (practice !== p) return; p.phase = 'error'; p.msg = msg; setMicBtn(); renderStatus(); };
+  if (!(await backend.micAccess())) return fail('没有麦克风权限：请到“系统设置 → 隐私与安全性 → 麦克风”里打开“听背”，再点一次。');
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  catch (e) { return fail('打不开麦克风：' + (e && e.message || e)); }
+  if (practice !== p) { stream.getTracks().forEach((t) => t.stop()); return; }
+  const s = cur.sentences[i];
+  Object.assign(p, {
+    phase: 'rec', stream, ctx: new AudioContext(), chunks: [], t0: performance.now(), voiced: false, quietFrom: 0,
+    maxSec: Math.max(8, ((s.end - s.start) * 3) / (audio.playbackRate || 1) + 3),
+  });
+  p.src = p.ctx.createMediaStreamSource(stream);
+  p.proc = p.ctx.createScriptProcessor(4096, 1, 1);
+  p.proc.onaudioprocess = (e) => {
+    if (practice !== p || p.phase !== 'rec') return;
+    const d = e.inputBuffer.getChannelData(0);
+    p.chunks.push(new Float32Array(d));
+    let sum = 0;
+    for (let k = 0; k < d.length; k += 2) sum += d[k] * d[k];
+    const rms = Math.sqrt(sum / (d.length / 2));
+    const now = performance.now(), el = (now - p.t0) / 1000;
+    const bar = $('#pStatus .ps-level i');
+    if (bar) bar.style.width = Math.min(100, Math.round(rms * 600)) + '%';
+    // 说过话之后安静 1.4 秒就自动结束；一直没开口 8 秒也结束
+    if (rms > 0.02) { p.voiced = true; p.quietFrom = 0; } else if (p.voiced && !p.quietFrom) p.quietFrom = now;
+    if ((p.voiced && p.quietFrom && now - p.quietFrom > 1400) || el > p.maxSec || (!p.voiced && el > 8)) stopRecording();
+  };
+  p.src.connect(p.proc);
+  p.proc.connect(p.ctx.destination); // ScriptProcessor 要接到输出才会工作（输出是静音）
+  setMicBtn(); renderStatus();
+  setActive(i, true);
+}
+async function stopRecording() {
+  const p = practice;
+  if (!p || p.phase !== 'rec') return;
+  p.phase = 'check';
+  p.proc.onaudioprocess = null;
+  try { p.src.disconnect(); p.proc.disconnect(); } catch { /* 已断开 */ }
+  p.stream.getTracks().forEach((t) => t.stop());
+  const rate = p.ctx.sampleRate;
+  p.ctx.close().catch(() => {});
+  setMicBtn(); renderStatus();
+  if (!p.voiced) { p.phase = 'error'; p.msg = '没有听到你的声音，请检查麦克风后再试。'; renderStatus(); return; }
+  const wav = toWav16k(p.chunks, rate);
+  p.chunks = null;
+  p.url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+  const r = await backend.checkSpeech(new Uint8Array(wav), cur.sentences[p.i].text);
+  if (practice !== p) return;
+  if (r.error) { p.phase = 'error'; p.msg = r.error; }
+  else { p.phase = 'result'; p.result = r; markPracticeLine(); }
+  renderStatus();
+}
+$('#pStatus').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-ps]');
+  if (!b || !practice) return;
+  const a = b.dataset.ps, p = practice;
+  if (a === 'stop') stopRecording();
+  else if (a === 'done') clearPractice();
+  else if (a === 'again') startPractice();
+  else if (a === 'orig') {
+    if (mineAudio) mineAudio.pause();
+    playOnce = p.i; audio.currentTime = seekPos(p.i); audio.play().catch(() => {});
+  } else if (a === 'mine' && p.url) {
+    audio.pause(); playOnce = null;
+    if (mineAudio) mineAudio.pause();
+    mineAudio = new Audio(p.url); mineAudio.play().catch(() => {});
+  }
+});
 
 // ---------- 添加弹窗 ----------
 const dlg = $('#addDialog');
@@ -937,6 +1320,10 @@ $('#backBtn').innerHTML = icon('back');
 $('#backBtn').onclick = closePlayer;
 $('#editBtn').innerHTML = icon('edit');
 $('#editBtn').onclick = () => cur && openEdit(cur);
+$('#markBtn').innerHTML = icon('flag');
+$('#markBtn').onclick = () => cur && toggleMark(settings.loop === 'one' ? lock : idx);
+$('#micBtn').innerHTML = icon('mic');
+$('#micBtn').onclick = startPractice;
 $('#prevBtn').innerHTML = icon('prev');
 $('#nextBtn').innerHTML = icon('next');
 $('#prevBtn').onclick = prevSentence;
@@ -952,12 +1339,19 @@ $('#speedMenu').addEventListener('click', (e) => {
   settings.rate = Number(b.dataset.rate);
   applySettings(); closeSpeed();
 });
-document.addEventListener('click', (e) => { if (!e.target.closest('.speed-wrap')) closeSpeed(); });
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.speed-wrap')) closeSpeed();
+  if (!e.target.closest('.practice-wrap')) closePractice();
+});
 
 lyrics.addEventListener('click', (e) => {
   const line = e.target.closest('.line');
   if (!line) return;
   const i = Number(line.dataset.i);
+  if (e.target.closest('.mark')) { e.stopPropagation(); toggleMark(i); return; }
+  // 遮住的词：点一下偷看（不跳转）
+  const mw = e.target.closest('.w.m');
+  if (mw && !mw.classList.contains('rv') && !mw.classList.contains('peek')) { mw.classList.add('peek'); return; }
   // 点当前句里的某个词：从这个词开始读；点别的句子：从句首开始
   const w = e.target.closest('.w');
   if (w && i === idx) {
@@ -997,7 +1391,14 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowLeft') { e.preventDefault(); prevSentence(); }
   else if (e.key === 'ArrowRight') { e.preventDefault(); nextSentence(); }
   else if (e.key === 'l' || e.key === 'L') cycleLoop();
-  else if (e.key === 'Escape') { if (!$('#speedMenu').hidden) closeSpeed(); else closePlayer(); }
+  else if (e.key === 'm' || e.key === 'M') { if (cur) toggleMark(settings.loop === 'one' ? lock : idx); }
+  else if (e.key === 'r' || e.key === 'R') startPractice();
+  else if (e.key === 'Escape') {
+    if (!$('#speedMenu').hidden) closeSpeed();
+    else if (!$('#practiceMenu').hidden) closePractice();
+    else if (practice) clearPractice();
+    else closePlayer();
+  }
 });
 
 // ---------- 启动 ----------

@@ -68,6 +68,7 @@
     </header>
 
     <div id="lyrics" class="lyrics" tabindex="-1" aria-live="off"></div>
+    <div id="pStatus" class="p-status jg-toolbar" role="status" aria-live="polite" hidden></div>
 
     <footer class="jg-toolbar controls">
       <div class="seek">
@@ -80,11 +81,17 @@
           <button id="loopBtn" class="jg-button secondary pill" type="button"></button>
         </div>
         <div class="center">
+          <button id="markBtn" class="jg-button secondary round app-only" type="button" aria-pressed="false" aria-label="标记为难句" title="把当前句标记为难句（M）"></button>
           <button id="prevBtn" class="jg-button secondary round" type="button" aria-label="上一句"></button>
           <button id="playBtn" class="jg-button round big" type="button" aria-label="播放/暂停"></button>
           <button id="nextBtn" class="jg-button secondary round" type="button" aria-label="下一句"></button>
+          <button id="micBtn" class="jg-button secondary round app-only" type="button" aria-pressed="false" aria-label="跟读检查" title="跟读检查：录下你说的这一句，和原文对照（R）"></button>
         </div>
         <div class="side right">
+          <div class="practice-wrap">
+            <button id="practiceBtn" class="jg-button secondary pill" type="button" aria-haspopup="true" aria-expanded="false"></button>
+            <div id="practiceMenu" class="practice-menu jg-toolbar" role="dialog" aria-label="练习设置" hidden></div>
+          </div>
           <div class="speed-wrap">
             <button id="speedBtn" class="jg-button secondary pill" type="button" aria-haspopup="true" aria-expanded="false"></button>
             <div id="speedMenu" class="speed-menu jg-toolbar" role="menu" hidden></div>
