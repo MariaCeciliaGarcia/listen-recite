@@ -33,6 +33,7 @@ const ICON = {
   speaker: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>',
   close: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
   detail: '<path d="M5 5.5h14M5 10h14M5 14.5h9M5 19h6"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.8"/><path d="M12 17.2v.3"/>',
 };
 const FILLED = new Set(['play', 'pause', 'prev', 'next', 'stop']);
 const icon = (name) => `<svg class="jg-icon${FILLED.has(name) ? ' fill' : ''}" viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`;
@@ -469,12 +470,13 @@ async function openItem(it) {
   }
   if (!same || audio.paused) audio.play().catch(() => {});
   updateMini();
+  maybeShowTips();
 }
 
 function closePlayer() {
   $('#player').hidden = true;
   $('#home').hidden = false;
-  closeSpeed(); closePractice(); closeDict(false);
+  closeSpeed(); closePractice(); closeDict(false); hideTip();
   if (practice && practice.phase === 'rec') clearPractice();
   renderHome();
   updateMini();
@@ -1628,6 +1630,97 @@ $('#dictSection').addEventListener('change', async (e) => {
 });
 $('#dictAddBtn').onclick = async () => { if (await backend.dictAdd()) renderDictSettings(true); };
 
+// ---------- 新手提示（第一次进播放页时，一条一条指给用户看） ----------
+// 只在 Mac 应用里出现一次（记在 localStorage lr.tips）；随时可在“使用指南”里点“重新显示新手提示”。
+// 气泡不挡住页面，用户可以边看边操作；点“下一条”或“跳过”。
+let tipSteps = null, tipIdx = 0;
+function tipList() {
+  const ja = cur && itemLang(cur) === 'ja';
+  const list = [
+    { el: () => lyrics.querySelector('.line.active .w, .line.active .jw') || lyrics.querySelector('.line.active'), title: '双击查词', text: '不认识的词，双击它就能查词典，还能加入生词本。查词时会自动暂停，关掉卡片接着播。' },
+    { el: () => lyrics.querySelector('.line.active'), title: '点哪句读哪句', text: ja ? '单击一句话，从这句开始读。' : '单击一句话，从这句开始读；单击当前这句里的某个词，从这个词开始读。' },
+    { el: () => $('#loopBtn'), title: '循环方式', text: '在“整篇循环 / 单句循环 / 顺序播放”之间切换（快捷键 L）。' },
+    { el: () => $('#practiceBtn'), title: '练习', text: ja ? '跟读停顿、每句读几遍、只放难句，都在这里设置。' : '背诵遮挡、跟读停顿、每句读几遍、只放难句，都在这里设置。' },
+    { el: () => $('#markBtn'), title: '标记难句', text: '记不住的句子点一下旗子（快捷键 M），之后可以在“练习”里选“只放难句”。' },
+  ];
+  if (!ja) list.push({ el: () => $('#micBtn'), title: '跟读检查', text: '点麦克风，跟着说一遍这句话，软件会标出你漏说或说错的词（快捷键 R）。' });
+  list.push({ el: () => $('#helpBtn'), title: '使用指南', text: '所有功能和快捷键都在这里，随时可以再看（快捷键 ?）。' });
+  return list;
+}
+function maybeShowTips(force) {
+  if (!IS_APP || (!force && localStorage.getItem('lr.tips') === 'done')) return;
+  tipSteps = tipList(); tipIdx = 0;
+  setTimeout(() => { if (tipSteps && !$('#player').hidden) showTip(); }, force ? 50 : 700);
+}
+function showTip() {
+  const box = $('#tip');
+  const step = tipSteps[tipIdx];
+  const target = step.el();
+  if (!target || !target.getClientRects().length) { nextTip(); return; }
+  const last = tipIdx === tipSteps.length - 1;
+  box.innerHTML = `<p class="tip-title">${esc(step.title)}<span class="jg-muted">${tipIdx + 1}/${tipSteps.length}</span></p><p class="tip-text">${esc(step.text)}</p>
+    <div class="tip-acts">${last ? '' : '<button class="jg-button secondary pill" type="button" data-tip="skip">跳过</button>'}<button class="jg-button pill" type="button" data-tip="next">${last ? '知道了' : '下一条'}</button></div><span class="tip-arrow"></span>`;
+  box.hidden = false;
+  document.querySelectorAll('.tip-focus').forEach((x) => x.classList.remove('tip-focus'));
+  target.classList.add('tip-focus');
+  // 放在目标的上方（放不下就放下方），左右不出界；小箭头指着目标
+  const host = $('#player').getBoundingClientRect(), r = target.getBoundingClientRect();
+  const w = box.offsetWidth, h = box.offsetHeight;
+  let left = Math.max(12, Math.min(host.width - w - 12, r.left + r.width / 2 - w / 2 - host.left));
+  let top = r.top - host.top - h - 14, below = false;
+  if (top < 70) { top = r.bottom - host.top + 14; below = true; }
+  box.style.left = left + 'px'; box.style.top = top + 'px';
+  box.classList.toggle('below', below);
+  box.querySelector('.tip-arrow').style.left = Math.max(18, Math.min(w - 18, r.left + r.width / 2 - host.left - left)) + 'px';
+}
+function nextTip() {
+  tipIdx++;
+  if (!tipSteps || tipIdx >= tipSteps.length) { hideTip(true); return; }
+  showTip();
+}
+function hideTip(finished) {
+  $('#tip').hidden = true;
+  document.querySelectorAll('.tip-focus').forEach((x) => x.classList.remove('tip-focus'));
+  if (finished !== undefined && tipSteps) localStorage.setItem('lr.tips', 'done');
+  tipSteps = null;
+}
+$('#tip').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tip]');
+  if (!b) return;
+  if (b.dataset.tip === 'skip') hideTip(true); else nextTip();
+});
+window.addEventListener('resize', () => { if (tipSteps && !$('#tip').hidden) showTip(); });
+
+// ---------- 使用指南 ----------
+const hdlg = $('#helpDialog');
+const HELP = [
+  ['添加材料', ['点首页右上角“添加”，粘贴英语或日语材料，选一个声音，就会生成逐句的朗读音频。英语材料里的中文行会当作译文显示。', '英语还可以“导入音频或视频”：别人的演讲、发言，软件会自动听写并切成一句一句。', '没写译文的句子会自动配上中文意思（在“设置 → 自动译文”里可以改成日文/英文或关掉）。']],
+  ['播放', ['单击一句话，从这句开始读；英语还可以单击当前句里的某个词，从这个词开始读。', '“整篇循环 / 单句循环 / 顺序播放”可以切换；“语速”能放慢到 0.5 倍，声音不会变调。', '英语材料读到哪个词，哪个词就亮起来。']],
+  ['查词与生词本', ['双击任意一个词就能查词典，查词时自动暂停，关掉卡片接着播。', '英语会自动还原原形（running → run），可以听真人发音、看详细释义；日语会把变形还原成原形（いただき → 頂く）。', '在卡片上点“加入生词本”。首页“生词本”里可以听原句，每天用单词卡片复习：先想意思，再翻面，选“忘了 / 模糊 / 记得”，软件会安排下次复习的时间。']],
+  ['练习', ['右下角“练习”里：背诵遮挡（读到才显示 / 随机挖空，英语）、跟读停顿（每句读完停一会儿给你跟着说）、每句读几遍、只放难句。', '记不住的句子点旗子标成难句，之后可以只练这些句子。', '英语点麦克风做跟读检查：跟着说一遍，软件标出你漏说或说错的词，还能对比听原句和自己的录音。']],
+  ['手机收听', ['首页“手机收听”开启后，材料会加密同步到一个只有你知道口令的网页，用 iPhone 的 Safari 打开就能听。']],
+];
+const KEYS = [['空格', '播放 / 暂停'], ['← →', '上一句 / 下一句'], ['L', '切换循环方式'], ['M', '标记 / 取消难句'], ['R', '跟读检查（英语）'], ['双击词', '查词典'], ['Esc', '关掉查词卡片 / 返回列表'], ['?', '打开使用指南']];
+function openHelp() {
+  closeDict(false); hideTip();
+  $('#helpBody').innerHTML = HELP.map(([h, ps]) => `<section><h3>${esc(h)}</h3><ul>${ps.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></section>`).join('')
+    + `<section><h3>快捷键（播放页）</h3><div class="help-keys">${KEYS.map(([k, d]) => `<span class="kbd">${esc(k)}</span><span>${esc(d)}</span>`).join('')}</div></section>`;
+  hdlg.showModal();
+}
+$('#helpBtn').innerHTML = icon('help');
+$('#helpBtn').onclick = openHelp;
+$('#helpClose').innerHTML = icon('close');
+$('#helpClose').onclick = () => hdlg.close();
+$('#helpDone').onclick = () => hdlg.close();
+$('#helpTipsAgain').onclick = () => {
+  hdlg.close();
+  localStorage.removeItem('lr.tips');
+  if (!$('#player').hidden) maybeShowTips(true);
+  else $('#helpTipsAgain').textContent = '下次打开播放页时会显示';
+};
+hdlg.addEventListener('click', (e) => { if (e.target === hdlg) hdlg.close(); });
+if (backend.onHelp) backend.onHelp(openHelp);
+
 // ---------- 设置（仅 Mac 应用） ----------
 const sdlg = $('#settingsDialog');
 async function openSettings() {
@@ -1839,6 +1932,7 @@ seekEl.addEventListener('change', () => {
 
 document.addEventListener('keydown', (e) => {
   if (rdlg.open) return reviewKey(e);
+  if (hdlg.open) return;
   if (dlg.open || pdlg.open || sdlg.open || $('#player').hidden) return;
   if (e.key === 'Escape' && dictState) { e.preventDefault(); closeDict(true); return; }
   if (e.target.matches('input, textarea')) return;
@@ -1848,6 +1942,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'l' || e.key === 'L') cycleLoop();
   else if (e.key === 'm' || e.key === 'M') { if (cur) toggleMark(settings.loop === 'one' ? lock : idx); }
   else if (e.key === 'r' || e.key === 'R') startPractice();
+  else if (e.key === '?' || (e.key === '/' && e.shiftKey)) openHelp();
   else if (e.key === 'Escape') {
     if (!$('#speedMenu').hidden) closeSpeed();
     else if (!$('#practiceMenu').hidden) closePractice();

@@ -78,13 +78,17 @@
         <h2 id="pTitle"></h2>
         <span id="pMeta" class="jg-muted"></span>
       </div>
-      <button id="editBtn" class="jg-button secondary round nodrag app-only" type="button" aria-label="编辑材料" title="编辑材料"></button>
+      <div class="bar-right nodrag">
+        <button id="helpBtn" class="jg-button secondary round app-only" type="button" aria-label="使用指南" title="使用指南（?）"></button>
+        <button id="editBtn" class="jg-button secondary round app-only" type="button" aria-label="编辑材料" title="编辑材料"></button>
+      </div>
       <span class="bar-spacer web-only"></span>
     </header>
 
     <div id="lyrics" class="lyrics" tabindex="-1" aria-live="off"></div>
     <div id="pStatus" class="p-status jg-toolbar" role="status" aria-live="polite" hidden></div>
     <div id="dictCard" class="dict-card jg-toolbar" role="dialog" aria-label="查词" hidden></div>
+    <div id="tip" class="tip-bubble" role="dialog" aria-live="polite" hidden></div>
 
     <footer class="jg-toolbar controls">
       <div class="seek">
@@ -208,6 +212,16 @@
         <div class="jg-row end"><button id="dictAddBtn" class="jg-button secondary" type="button">添加词典文件…</button></div>
       </section>
       <div class="jg-row end"><button id="gClose" class="jg-button" type="button">关闭</button></div>
+    </div>
+  </dialog>
+
+  <!-- 使用指南 -->
+  <dialog id="helpDialog" class="jg-dialog jg-surface help-dialog app-only" aria-labelledby="helpHead">
+    <div class="jg-stack">
+      <div class="help-top"><h2 id="helpHead" class="jg-heading">使用指南</h2>
+        <button id="helpClose" class="jg-button secondary round dc-icon" type="button" aria-label="关闭"></button></div>
+      <div id="helpBody" class="help-body"></div>
+      <div class="jg-row end"><button id="helpTipsAgain" class="jg-button secondary" type="button">重新显示新手提示</button><button id="helpDone" class="jg-button" type="button">知道了</button></div>
     </div>
   </dialog>
 

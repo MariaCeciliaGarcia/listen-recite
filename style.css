@@ -423,3 +423,30 @@ body:not(.web) .web-only { display: none; }
 @media (prefers-reduced-transparency: reduce) { .dict-card { background: #fff; backdrop-filter: none; } }
 .vocab-rows { max-width: 860px; margin: 0 auto; }
 .vocab-row:hover { transform: none; }
+
+/* ---------- 新手提示与使用指南（v0.8.2） ---------- */
+.bar-right { display: flex; gap: 10px; }
+.tip-bubble { position: absolute; z-index: 30; width: min(320px, calc(100% - 24px)); padding: 14px 16px 12px; border-radius: 18px; color: #fff;
+  background: linear-gradient(160deg, #3a8cf0, #1f6fd1); box-shadow: 0 14px 34px #1f6fd155, inset 0 1px 0 #ffffff55; }
+.tip-bubble[hidden] { display: none; }
+.tip-title { margin: 0 0 4px; font-size: 15px; font-weight: 700; display: flex; justify-content: space-between; gap: 10px; }
+.tip-title .jg-muted { color: #ffffffb3; font-weight: 400; font-size: 12px; }
+.tip-text { margin: 0; font-size: 14px; line-height: 1.6; }
+.tip-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.tip-acts .jg-button { min-height: 32px; padding: 4px 14px; font-size: 13px; }
+.tip-acts .jg-button:not(.secondary) { background: #fff; color: #1f6fd1; box-shadow: none; }
+.tip-acts .jg-button.secondary { background: transparent; color: #fff; border-color: #ffffff80; box-shadow: none; }
+.tip-arrow { position: absolute; bottom: -7px; width: 14px; height: 14px; margin-left: -7px; background: #2475da; transform: rotate(45deg); border-radius: 3px; }
+.tip-bubble.below .tip-arrow { bottom: auto; top: -7px; background: #3a8cf0; }
+.tip-focus { outline: 3px solid #3a8cf088 !important; outline-offset: 4px; border-radius: 14px; }
+.help-dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; padding: 22px 26px 22px; border: 1px solid var(--jg-edge); }
+.help-dialog .jg-stack { gap: 14px; }
+.help-top { display: flex; align-items: center; justify-content: space-between; }
+.help-top .jg-heading { margin: 0; }
+.help-body { display: grid; gap: 14px; }
+.help-body h3 { margin: 0 0 6px; font-size: 15px; color: var(--jg-title); }
+.help-body ul { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: 14px; line-height: 1.65; color: #33495f; }
+.help-keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; align-items: center; font-size: 14px; color: #33495f; }
+.kbd { justify-self: start; min-width: 28px; padding: 2px 9px; border-radius: 8px; text-align: center; font-size: 12px; font-weight: 600; color: #2e455c;
+  background: linear-gradient(180deg, #fff, #eef3f9); border: 1px solid #cfdcea; box-shadow: 0 1px 0 #c3d1e0; }
+@media (prefers-reduced-transparency: reduce) { .tip-bubble { background: #1f6fd1; } }
