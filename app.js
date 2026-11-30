@@ -234,6 +234,8 @@ function rowEl(it) {
     const hardN = it.sentences.filter((s) => s.hard).length;
     if (hardN) meta += ` · 难句 ${hardN}`;
     if (it.wordsPending) meta += ` · ${esc(it.wordsPending)}`;
+    if (it.trPending) meta += ' · 正在翻译…';
+    else if (it.trError) meta += ` · <span class="err" title="${esc(it.trError)}">译文没有生成：${esc(it.trError.length > 60 ? it.trError.slice(0, 60) + '…' : it.trError)}</span>`;
     if (it.source === 'import' && it.match != null) {
       const pct = Math.round(it.match * 100);
       meta += pct >= 85 ? ` · 与原文吻合 ${pct}%` : ` · <span class="err">与原文只吻合 ${pct}%，个别句子的位置可能不准</span>`;
@@ -336,7 +338,7 @@ function lineText(s, i) {
 function buildLyrics() {
   lyrics.lang = itemLang(cur);
   lyrics.innerHTML = cur.sentences.map((s, i) =>
-    `<div class="line${s.hard ? ' hard' : ''}" data-i="${i}" role="button" tabindex="-1"><div class="en">${lineText(s, i)}</div>${s.translation ? `<div class="zh">${esc(s.translation)}</div>` : ''}`
+    `<div class="line${s.hard ? ' hard' : ''}" data-i="${i}" role="button" tabindex="-1"><div class="en">${lineText(s, i)}</div>${s.translation ? `<div class="zh" lang="${s.trLang === 'ja' ? 'ja' : s.trLang === 'en' ? 'en' : 'zh-CN'}">${esc(s.translation)}</div>` : ''}`
     + `<button class="mark" type="button" tabindex="-1" aria-label="标记为难句" title="标记为难句（M）">${icon('flag')}</button></div>`).join('');
   estCache.clear();
   lit = { line: -1, word: -2, after: false };
@@ -1051,9 +1053,12 @@ function applyMode() {
       : dlgLang === 'ja'
         ? '材料（直接粘贴；按“。！？”切句，每一行都会朗读）'
         : '材料（直接粘贴；中文行会当作译文显示，不会朗读）';
-  $('#fEditNote').textContent = imp
+  const trTip = dlgLang === 'ja'
+    ? '自动译文不在这里显示，日语材料暂时不能手动改译文。'
+    : '自动译文不在这里显示；想改哪句的意思，就在那句下面写一行译文，会替换自动译文。';
+  $('#fEditNote').textContent = (imp
     ? '导入的音频不会重新识别：改文字和译文不影响播放位置。每句的位置是固定的，所以只能改字，不能增删句子。'
-    : '只改主题或日期不会重新生成音频；改了材料或声音，会重新生成整条音频。';
+    : '只改主题或日期不会重新生成音频；改了材料或声音，会重新生成整条音频。') + trTip;
   $('#submitBtn').textContent = editing ? '保存修改' : imp ? '导入并切句' : '生成音频';
   $('#fTitle').placeholder = imp && picked ? picked.name.replace(/\.[^.]{1,5}$/, '') : dlgLang === 'ja' ? '例如：自己紹介' : '例如：面试自我介绍';
   renderDrop();
@@ -1236,8 +1241,45 @@ async function openSettings() {
   $('#gStatus').className = 'jg-muted tip';
   $('#gStatus').textContent = st.hasGoogleKey ? '已设置 Google 密钥。' : '还没有设置密钥。';
   $('#gClear').disabled = !st.hasGoogleKey;
+  trState = await backend.trGet();
+  renderTr();
+  $('#trStatus').innerHTML = '&nbsp;';
   sdlg.showModal();
 }
+
+// ---------- 自动译文设置 ----------
+const TR_OPTS = { en: [['zh', '中文'], ['ja', '日文']], ja: [['zh', '中文'], ['en', '英文']] };
+let trState = { target: { en: 'zh', ja: 'zh' }, auto: true };
+function renderTr() {
+  const seg = (el, opts, curV, key) => { $(el).innerHTML = opts.map(([v, l]) => `<button class="jg-button" type="button" data-tr="${key}" data-v="${v}" aria-pressed="${String(curV) === String(v)}">${l}</button>`).join(''); };
+  seg('#trEn', TR_OPTS.en, trState.target.en, 'en');
+  seg('#trJa', TR_OPTS.ja, trState.target.ja, 'ja');
+  seg('#trAuto', [['true', '开'], ['false', '关']], trState.auto, 'auto');
+}
+$('#trSection').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-tr]');
+  if (!b) return;
+  const k = b.dataset.tr, v = b.dataset.v;
+  const changedTarget = k !== 'auto' && trState.target[k] !== v;
+  trState = await backend.trSet(k === 'auto' ? { auto: v === 'true' } : { target: { [k]: v } });
+  renderTr();
+  if (changedTarget) $('#trStatus').textContent = '新添加的材料会按新的语言翻译；已有材料点“给已有材料补全译文”就会改过来（你自己写的译文不动）。';
+});
+$('#trCheckBtn').onclick = async () => {
+  const b = $('#trCheckBtn');
+  b.disabled = true;
+  $('#trStatus').textContent = '正在检查…';
+  const r = await backend.trCheck();
+  b.disabled = false;
+  const line = (ok, name, msg) => `<div class="${ok ? 'ok' : 'err'}">${icon(ok ? 'check' : 'refresh')}<span>${name}：${esc(msg)}</span></div>`;
+  $('#trStatus').innerHTML = line(r.google.ok, 'Google 翻译', r.google.msg)
+    + line(r.appleEn.ok, `苹果翻译（英语→${trState.target.en === 'ja' ? '日文' : '中文'}）`, r.appleEn.msg)
+    + line(r.appleJa.ok, `苹果翻译（日语→${trState.target.ja === 'en' ? '英文' : '中文'}）`, r.appleJa.msg);
+};
+$('#trFillBtn').onclick = async () => {
+  const n = await backend.trFillAll();
+  $('#trStatus').textContent = n ? `已开始给 ${n} 条材料补译文，列表里会显示“正在翻译…”。` : '所有材料都已经有译文了。';
+};
 $('#keyForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const key = $('#gKey').value.trim();
@@ -1406,7 +1448,10 @@ backend.onUpdate((item) => {
   upsert(item);
   // 正在播放的这条在后台对齐好了每个词的时间：直接换上，不打断播放
   if (cur && item.id === cur.id && item.status === 'ready' && item.rev === cur.rev && item.sentences.length === cur.sentences.length) {
-    cur.sentences.forEach((s, i) => { s.words = item.sentences[i].words; });
+    // 后台补上的译文：文字或语言变了才重建歌词
+    const trChanged = cur.sentences.some((s, i) => s.translation !== item.sentences[i].translation || s.trLang !== item.sentences[i].trLang);
+    cur.sentences.forEach((s, i) => { s.words = item.sentences[i].words; s.translation = item.sentences[i].translation; s.trAuto = item.sentences[i].trAuto; s.trLang = item.sentences[i].trLang; });
+    if (trChanged && !$('#player').hidden) rebuildLyrics();
     cur.wordsPending = item.wordsPending;
     estCache.clear(); lit = { line: -1, word: -2, after: false };
     updateWords();

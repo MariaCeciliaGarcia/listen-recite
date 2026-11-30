@@ -331,3 +331,16 @@ body:not(.web) .web-only { display: none; }
   .line .w.m:not(.rv):not(.peek) { background: #b7c6d6 !important; }
   .ps-info, .pm-note { color: #294e71; }
 }
+
+/* ---------- 自动译文设置（v0.7） ---------- */
+#settingsDialog { max-height: calc(100vh - 40px); overflow-y: auto; }
+.tr-section { gap: 12px; }
+.tr-head { margin: 0; font-size: 16px; color: var(--jg-title); }
+.tr-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.tr-row .jg-segment > .jg-button { min-height: 34px; padding: 5px 16px; font-size: 13px; }
+.tr-status { display: grid; gap: 6px; font-size: 13px; }
+.tr-status > div { display: flex; gap: 8px; align-items: flex-start; }
+.tr-status .jg-icon { flex: none; width: 15px; height: 15px; margin-top: 3px; }
+.tr-status .ok { color: var(--jg-green); }
+.tr-status .err { color: #b3362b; }
+.line .zh[lang="ja"] { letter-spacing: .02em; }
